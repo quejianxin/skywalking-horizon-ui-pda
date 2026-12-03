@@ -15,55 +15,42 @@
  * limitations under the License.
  */
 
-/**
- * 诊断开关只探测一次：403（缺 diagnosis:read）与 enabled:false 都按不可用处理，
- * 切换 Trace 不重复请求状态接口。
- */
-
 import { describe, expect, it, vi } from 'vitest';
-import { flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
+import { reactive, ref } from 'vue';
+import type { NativeTraceReadContext } from '@skywalking-horizon-ui/api-client';
 import { useDiagnosisGate } from './useDiagnosisGate';
 
-const { status } = vi.hoisted(() => ({ status: vi.fn() }));
-vi.mock('@/api/client', () => ({ bffClient: { diagnosis: { status } } }));
+const access = reactive({ trace: true, diagnosis: true });
+vi.mock('@/state/auth', () => ({ useAuthStore: () => ({
+  hasVerb: (verb: string) => verb === 'traces:read' ? access.trace : access.diagnosis,
+}) }));
 
 describe('useDiagnosisGate', () => {
-  it('stays off until a trace is named, then turns on and stops probing', async () => {
-    status.mockReset();
-    status.mockResolvedValue({ enabled: true });
+  it('requires an exact native ID and its read context, and resets when either changes', () => {
     const id = ref<string | null>(null);
-    const gate = useDiagnosisGate(id);
-    await flushPromises();
-    expect(status).not.toHaveBeenCalled();
-    expect(gate.enabled.value).toBe(false);
-
+    const context = ref<NativeTraceReadContext | null>(null);
+    const gate = useDiagnosisGate(id, context);
     id.value = 't1';
-    await flushPromises();
-    expect(status).toHaveBeenCalledTimes(1);
+    expect(gate.enabled.value).toBe(false);
+    context.value = { stage: 'default', window: null };
     expect(gate.enabled.value).toBe(true);
-
     gate.open.value = true;
     id.value = 't2';
-    await flushPromises();
-    expect(status).toHaveBeenCalledTimes(1);
     expect(gate.open.value).toBe(false);
-    expect(gate.enabled.value).toBe(true);
+    gate.open.value = true;
+    context.value = null;
+    expect(gate.open.value).toBe(false);
   });
 
-  it('treats a refused status read as unavailable', async () => {
-    status.mockReset();
-    status.mockRejectedValue(new Error('403'));
-    const gate = useDiagnosisGate(ref<string | null>('t1'));
-    await flushPromises();
+  it('closes immediately on loss of global Trace or diagnosis permission', () => {
+    const gate = useDiagnosisGate(ref('t1'), ref({ stage: 'default', window: null }));
+    gate.open.value = true;
+    access.trace = false;
     expect(gate.enabled.value).toBe(false);
-  });
-
-  it('stays off when the service reports itself disabled', async () => {
-    status.mockReset();
-    status.mockResolvedValue({ enabled: false });
-    const gate = useDiagnosisGate(ref<string | null>('t1'));
-    await flushPromises();
+    expect(gate.open.value).toBe(false);
+    access.diagnosis = false;
+    access.trace = true;
     expect(gate.enabled.value).toBe(false);
+    access.diagnosis = true;
   });
 });

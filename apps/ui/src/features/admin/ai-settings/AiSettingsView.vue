@@ -15,6 +15,7 @@
   limitations under the License.
 -->
 <script setup lang="ts">
+import DiagnosisPolicyPanel from './DiagnosisPolicyPanel.vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { bff, describeApiError } from '@/api/client';
@@ -275,6 +276,7 @@ async function save(): Promise<void> {
         {{ t('The API key is stored on the server and is never shown again. Only users with write permission can change these settings.') }}
       </p>
     </template>
+    <DiagnosisPolicyPanel v-if="auth.hasVerb('diagnosis-policy:read')" />
   </div>
 </template>
 

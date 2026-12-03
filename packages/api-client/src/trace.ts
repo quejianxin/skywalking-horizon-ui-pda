@@ -361,7 +361,13 @@ export interface NativeTraceListRow extends TraceListRow {
 export type TraceQueryOrder = 'BY_START_TIME' | 'BY_DURATION';
 export type TraceQueryState = 'ALL' | 'SUCCESS' | 'ERROR';
 
+export interface NativeTraceReadContext {
+  stage: 'default' | 'cold';
+  window: { startMs: number; endMs: number; step: 'SECOND' | 'MINUTE' | 'HOUR' | 'DAY' } | null;
+}
+
 export interface NativeTraceListResponse {
+  readContext?: NativeTraceReadContext;
   source: 'native';
   /** Which OAP query answered — informational, lets the SPA decide
    *  whether list rows already carry spans (`queryTraces`) or need a
@@ -377,6 +383,7 @@ export interface NativeTraceListResponse {
 }
 
 export interface NativeTraceDetailResponse {
+  readContext?: NativeTraceReadContext;
   source: 'native';
   api: TraceQueryApi;
   traceId: string;

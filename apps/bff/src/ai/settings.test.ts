@@ -124,6 +124,19 @@ describe('AiSettingsStore', () => {
       const restarted = new AiSettingsStore({ filePath, base: () => baseConfig() });
       expect(restarted.view()).toMatchObject({ model: 'deepseek-chat', source: 'settings-file', ready: true });
       expect(restarted.effective().apiKey).toBe('new-key');
+      expect(restarted.savedRevision()).toBe(store.savedRevision());
+      expect(restarted.savedRevision()).toMatch(/^[a-f0-9-]{36}$/);
+      expect(restarted.view()).not.toHaveProperty('revision');
+    });
+
+    it('显式 null 清除密钥并更换审批代际', () => {
+      const store = new AiSettingsStore({ filePath, base: () => baseConfig() });
+      const input = { enabled: true, provider: 'openai-compatible', model: 'model', baseUrl: APPROVED_URL, region: '' } as const;
+      store.save({ ...input, apiKey: SYNTHETIC_KEY });
+      const previous = store.savedRevision();
+      store.save({ ...input, apiKey: null });
+      expect(store.view().hasApiKey).toBe(false);
+      expect(store.savedRevision()).not.toBe(previous);
     });
 
     it('keeps the existing key when the input omits it', () => {

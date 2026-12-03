@@ -51,8 +51,9 @@ import type { StreamEvent } from '../lib/graphic-card.js';
 import { SECURITY_HEADERS, API_CACHE_CONTROL } from '../../util/security-headers.js';
 import { buildRequestAccess, type AccessDeps } from '../../rbac/request-access.js';
 import type { AiSettingsStore } from '../settings.js';
+import { externalLogContext, type ExternalLogRouteDeps } from '../external-log-context.js';
 
-export interface AiChatRouteDeps extends AuthDeps {
+export interface AiChatRouteDeps extends AuthDeps, ExternalLogRouteDeps {
   fetch?: FetchLike;
   uiTemplateClient?: () => UITemplateClient;
   access?: AccessDeps;
@@ -184,6 +185,7 @@ export function registerAiRoutes(app: FastifyInstance, deps: AiChatRouteDeps): v
     } = createGraphicCardBuffer(send);
     const ctx: ToolContext = {
       config: deps.config,
+      externalLogs: externalLogContext(deps, req, ac.signal),
       fetch: deps.fetch,
       uiTemplateClient: deps.uiTemplateClient,
       opts: buildOapOpts(cfg, deps.fetch),

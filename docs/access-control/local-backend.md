@@ -20,7 +20,7 @@ auth:
         roles: [viewer]
 ```
 
-Bootstrap rule: `local.users` must be non-empty when `backend: local` before anyone can sign in. The BFF boots and surfaces the setup-required state on the login page, but no login succeeds until a user is configured. There is **no built-in default admin/admin**.
+个人本机实例只监听回环地址、未配置其他认证，且当前系统用户已启用 `~/.config/horizon/personal-local-admin`（内容 `enabled`，权限 `0600`）时，预置管理员 `admin / admin`。该偏好按系统用户全局生效，不随安装目录或镜像分发；该账号只允许从本机直接登录，不接受代理转发。网络部署或启用其他认证时不预置；显式填写 `local.users` 后仅使用该名单，填写空列表或关闭偏好则停用本机口令登录，已签发的出厂账号会话随即失效。
 
 ## Generate a password hash
 

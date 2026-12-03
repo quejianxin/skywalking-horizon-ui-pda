@@ -32,6 +32,7 @@
  */
 
 import type { FastifyRequest } from 'fastify';
+import type { Verb } from './verbs.js';
 
 type Where = 'query' | 'body' | 'params';
 
@@ -81,6 +82,8 @@ export interface ScopeRule {
   /** Request shapes a layer-limited caller may not use: a store with no
    *  service scoping, or an id the BFF cannot attribute to a service. */
   limitedDenied?: (req: FastifyRequest) => string | null;
+  /** 指定权限必须是全局授权，不能由同一请求的其他权限代替。 */
+  requirePlain?: Verb;
   /** A field carrying a draft template to evaluate — the editor's preview.
    *  Running it needs `layer-template:write`, whoever else may read. */
   preview?: Field;
@@ -149,6 +152,17 @@ export const ROUTE_SCOPE: Record<string, ScopeRule> = {
   'GET /api/logs/sources': { limitedDenied: () => 'not_attributable_to_a_service' },
   'POST /api/logs/search': { limitedDenied: () => 'not_attributable_to_a_service' },
   'POST /api/logs/trace-link': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'GET /api/logs/fields': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'POST /api/logs/aggregate': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'POST /api/logs/patterns': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'POST /api/logs/context': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'GET /api/logs/views': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'POST /api/logs/views': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'DELETE /api/logs/views/:id': { limitedDenied: () => 'not_attributable_to_a_service' },
+  'GET /api/log-incidents/:id/capture': { requirePlain: 'logs:read' },
+  'POST /api/log-rules/:id/publish': { requirePlain: 'logs:read' },
+  'POST /api/log-rules/:id/enable': { requirePlain: 'logs:read' },
+  'POST /api/log-rules/:id/test': { requirePlain: 'logs:read' },
   'GET /api/layer/:key/pod-logs/containers': { layer: true, ids: [{ childId: q('instance') }], requireService: true },
   'POST /api/layer/:key/pod-logs': { layer: true, ids: [{ childId: b('serviceInstanceId') }], requireService: true },
   // A record is one call from an application service to a GenAI provider.

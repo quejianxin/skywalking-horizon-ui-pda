@@ -18,6 +18,7 @@
 import { describe, expect, it } from 'vitest';
 import { SCOPE_VERBS } from '../oauth/scopes.js';
 import {
+  EXPLICIT_DIAGNOSIS_VERBS,
   WILDCARD_EXEMPT_VERBS,
   hasVerb,
   isGrantRecognised,
@@ -269,5 +270,34 @@ describe('wildcard-exempt verbs', () => {
       'log-source:read',
       'log-source:write',
     ]);
+  });
+
+  it('新增诊断权限要求逐项授予，即使角色具有全局通配权限', () => {
+    expect([...EXPLICIT_DIAGNOSIS_VERBS]).toEqual([
+      'diagnosis-task:read',
+      'diagnosis-task:write',
+      'diagnosis-audit:read',
+      'collection:read',
+      'collection:write',
+      'agent-delivery:read',
+      'agent-delivery:write',
+      'external-logs:read',
+      'log-rule:read',
+      'log-rule:write',
+      'log-rule:publish',
+      'incident:read',
+      'incident:ack',
+      'diagnosis-policy:read',
+      'diagnosis-policy:write',
+      'diagnosis-policy:approve',
+      'diagnosis-policy:quota-all',
+      'diagnosis-tools:read',
+      'diagnosis-tools:run',
+    ]);
+    for (const verb of EXPLICIT_DIAGNOSIS_VERBS) {
+      expect(hasVerb(['*', 'admin', SCOPE_VERBS['horizon:read'][0], `${verb.split(':')[0]}:*`], verb)).toBe(false);
+      expect(hasVerb(SCOPE_VERBS['horizon:full'], verb)).toBe(false);
+      expect(hasVerb([verb], verb)).toBe(true);
+    }
   });
 });

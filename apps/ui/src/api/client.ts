@@ -113,6 +113,10 @@ import { AdminAiSettingsApi } from './scopes/admin-ai-settings';
 import { AdminLogSourcesApi } from './scopes/admin-log-sources';
 import { LogSearchApi } from './scopes/log-search';
 import { DiagnosisApi } from './scopes/diagnosis';
+import { LogRulesApi } from './scopes/log-rules';
+import { DiagnosisTasksApi } from './scopes/diagnosis-tasks';
+import { CollectionApi } from './scopes/collection';
+import { DiagnosisPolicyApi } from './scopes/diagnosis-policy';
 import { TemplateSyncApi } from './scopes/template-sync';
 import { AiApi } from './scopes/ai';
 import type { AlarmOwner } from '@skywalking-horizon-ui/api-client';
@@ -1118,7 +1122,11 @@ export class BffClient {
   readonly adminAiSettings = new AdminAiSettingsApi(this);
   readonly adminLogSources = new AdminLogSourcesApi(this);
   readonly logSearch = new LogSearchApi(this);
+  readonly logRules = new LogRulesApi(this);
   readonly diagnosis = new DiagnosisApi(this);
+  readonly diagnosisTasks = new DiagnosisTasksApi(this);
+  readonly collection = new CollectionApi(this);
+  readonly diagnosisPolicy = new DiagnosisPolicyApi(this);
   readonly templateSync = new TemplateSyncApi(this);
   readonly ai = new AiApi(this);
 }

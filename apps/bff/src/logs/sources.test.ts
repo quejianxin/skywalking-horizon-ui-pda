@@ -44,6 +44,7 @@ function tempFile(): string {
 }
 
 const allowedBaseUrls = parseLogSourceAllowlist('https://es.example.test:9200/,https://other.example.test:9200');
+const ACTOR = 'operator';
 const input = {
   name: 'prod-es',
   url: 'https://es.example.test:9200/',
@@ -81,13 +82,13 @@ describe('LogSourceStore', () => {
     const store = new LogSourceStore({ filePath: '' });
     expect(store.writable).toBe(false);
     expect(store.list()).toEqual([]);
-    expect(() => store.create(logSourceInputSchema.parse(input))).toThrow(LogSourceNotWritableError);
+    expect(() => store.create(logSourceInputSchema.parse(input), ACTOR)).toThrow(LogSourceNotWritableError);
   });
 
   it('写入 0600 文件，视图不含凭据明文', () => {
     const filePath = tempFile();
     const store = new LogSourceStore({ filePath, allowedBaseUrls });
-    const view = store.create(logSourceInputSchema.parse(input));
+    const view = store.create(logSourceInputSchema.parse(input), ACTOR);
     expect(view.hasCredential).toBe(true);
     expect(JSON.stringify(view)).not.toContain(input.credential);
     expect((statSync(filePath).mode & 0o777).toString(8)).toBe('600');
@@ -97,24 +98,24 @@ describe('LogSourceStore', () => {
   it('同目标省略凭据时保留原值，换目标则清空', () => {
     const filePath = tempFile();
     const store = new LogSourceStore({ filePath, allowedBaseUrls });
-    const created = store.create(logSourceInputSchema.parse({ ...input, auth: 'basic', username: 'reader' }));
+    const created = store.create(logSourceInputSchema.parse({ ...input, auth: 'basic', username: 'reader' }), ACTOR);
     // 第二次提交不带 credential：同目标视为「沿用」，换地址视为「旧凭据无效」。
     const same = store.update(created.id, logSourceInputSchema.parse({
       name: 'renamed', url: input.url, index: input.index, auth: 'basic', username: 'reader',
-    }));
+    }), ACTOR);
     expect(same.hasCredential).toBe(true);
     expect(store.runtime(created.id).credential).toBe(input.credential);
 
     const moved = store.update(created.id, logSourceInputSchema.parse({
       name: 'renamed', url: 'https://other.example.test:9200', index: input.index, auth: 'basic', username: 'reader',
-    }));
+    }), ACTOR);
     expect(moved.hasCredential).toBe(false);
     expect(store.runtime(created.id).credential).toBe('');
   });
 
   it('重启后从文件恢复，未知 id 抛 NotFound', () => {
     const filePath = tempFile();
-    const created = new LogSourceStore({ filePath, allowedBaseUrls }).create(logSourceInputSchema.parse(input));
+    const created = new LogSourceStore({ filePath, allowedBaseUrls }).create(logSourceInputSchema.parse(input), ACTOR);
     const reloaded = new LogSourceStore({ filePath, allowedBaseUrls });
     expect(reloaded.list()).toHaveLength(1);
     expect(reloaded.runtime(created.id).credential).toBe(input.credential);
@@ -123,7 +124,7 @@ describe('LogSourceStore', () => {
 
   it('拒绝不是仅所有者可访问的文件', () => {
     const filePath = tempFile();
-    new LogSourceStore({ filePath, allowedBaseUrls }).create(logSourceInputSchema.parse(input));
+    new LogSourceStore({ filePath, allowedBaseUrls }).create(logSourceInputSchema.parse(input), ACTOR);
     chmodSync(filePath, 0o644);
     expect(() => new LogSourceStore({ filePath, allowedBaseUrls })).toThrow('仅所有者可访问');
   });
@@ -131,8 +132,8 @@ describe('LogSourceStore', () => {
   it('精确限制端点，并在端点撤销后拒绝读取已有记录', () => {
     const filePath = tempFile();
     const store = new LogSourceStore({ filePath, allowedBaseUrls });
-    const created = store.create(logSourceInputSchema.parse(input));
-    expect(() => store.create(logSourceInputSchema.parse({ ...input, url: `${input.url}other` }))).toThrow();
+    const created = store.create(logSourceInputSchema.parse(input), ACTOR);
+    expect(() => store.create(logSourceInputSchema.parse({ ...input, url: `${input.url}other` }), ACTOR)).toThrow();
     const revoked = new LogSourceStore({ filePath });
     expect(revoked.list()).toHaveLength(1);
     expect(() => revoked.runtime(created.id)).toThrow(LogSourceConfigurationError);
@@ -140,8 +141,8 @@ describe('LogSourceStore', () => {
 
   it('拒绝不验证证书的认证连接，无认证不保存凭据', () => {
     const store = new LogSourceStore({ filePath: tempFile(), allowedBaseUrls });
-    expect(() => store.create(logSourceInputSchema.parse({ ...input, tlsVerify: false }))).toThrow();
-    const created = store.create(logSourceInputSchema.parse({ ...input, auth: 'none' }));
+    expect(() => store.create(logSourceInputSchema.parse({ ...input, tlsVerify: false }), ACTOR)).toThrow();
+    const created = store.create(logSourceInputSchema.parse({ ...input, auth: 'none' }), ACTOR);
     expect(created.hasCredential).toBe(false);
   });
 
@@ -149,11 +150,27 @@ describe('LogSourceStore', () => {
     const filePath = tempFile();
     const store = new LogSourceStore({ filePath, allowedBaseUrls });
     const body = logSourceInputSchema.parse(input);
-    for (let i = 0; i < MAX_LOG_SOURCES; i += 1) store.create(body);
+    for (let i = 0; i < MAX_LOG_SOURCES; i += 1) store.create(body, ACTOR);
     const before = readFileSync(filePath, 'utf8');
-    expect(() => store.create(body)).toThrow();
+    expect(() => store.create(body, ACTOR)).toThrow();
     expect(readFileSync(filePath, 'utf8')).toBe(before);
     expect(new LogSourceStore({ filePath, allowedBaseUrls }).list()).toHaveLength(MAX_LOG_SOURCES);
+  });
+
+  it('旧快照首次变更后，审计随配置恢复且不暴露凭据', () => {
+    const filePath = tempFile();
+    writeFileSync(filePath, JSON.stringify({ version: 1, sources: [] }), { mode: 0o600 });
+    const store = new LogSourceStore({ filePath, allowedBaseUrls });
+    const view = store.create(logSourceInputSchema.parse(input), ACTOR);
+    const reloaded = new LogSourceStore({ filePath, allowedBaseUrls });
+    const [event] = reloaded.listAudit({ actor: ACTOR, action: 'log-source.create' });
+    expect(event).toMatchObject({ objectRef: view.id, result: 'success' });
+    expect(JSON.stringify(event)).not.toContain(input.credential);
+    expect(reloaded.listAudit({ actor: 'someone-else' })).toEqual([]);
+    const before = readFileSync(filePath, 'utf8');
+    expect(() => reloaded.remove(view.id, '')).toThrow(LogSourceConfigurationError);
+    expect(readFileSync(filePath, 'utf8')).toBe(before);
+    expect(reloaded.list()).toHaveLength(1);
   });
 
   it('拒绝非法 JSON', () => {

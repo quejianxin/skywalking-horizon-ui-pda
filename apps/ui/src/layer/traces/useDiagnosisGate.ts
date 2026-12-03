@@ -15,28 +15,16 @@
  * limitations under the License.
  */
 
-/**
- * 诊断入口的开关。状态接口同时承担配置与授权判断：服务未配置时回答
- * `enabled: false`，角色缺 `diagnosis:read` 时回答 403；两种情况都不该
- * 露出一个点开只会报错的按钮。探测只做一次，切换 Trace 不再重复请求。
- */
+import { computed, ref, watch, type Ref } from 'vue';
+import type { NativeTraceReadContext } from '@skywalking-horizon-ui/api-client';
+import { useAuthStore } from '@/state/auth';
 
-import { ref, watch, type Ref } from 'vue';
-import { bffClient } from '@/api/client';
-
-export function useDiagnosisGate(traceId: Ref<string | null>) {
-  const enabled = ref(false);
+export function useDiagnosisGate(traceId: Ref<string | null>, context: Ref<NativeTraceReadContext | null>) {
+  const auth = useAuthStore();
+  const enabled = computed(() =>
+    Boolean(traceId.value && context.value) && auth.hasVerb('diagnosis:read') && auth.hasVerb('traces:read'),
+  );
   const open = ref(false);
-  let probed = false;
-
-  watch(traceId, (id) => {
-    open.value = false;
-    if (!id || probed) return;
-    probed = true;
-    void bffClient.diagnosis.status()
-      .then((s) => { enabled.value = s.enabled; })
-      .catch(() => { enabled.value = false; });
-  }, { immediate: true });
-
+  watch([traceId, context, enabled], () => { open.value = false; }, { flush: 'sync' });
   return { enabled, open };
 }

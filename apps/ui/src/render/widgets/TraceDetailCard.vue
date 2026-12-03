@@ -58,7 +58,7 @@ import { useI18n } from 'vue-i18n';
 import type { NativeSpan } from '@/api/client';
 import TraceWaterfallView from './TraceWaterfallView.vue';
 import TraceTreeView from './TraceTreeView.vue';
-import TraceStatsView from './TraceStatsView.vue';
+import TraceStatsView from '@/layer/traces/NativeTraceStatsView.vue';
 import SpanDetailModal from './SpanDetailModal.vue';
 import TraceLogsPopout from './TraceLogsPopout.vue';
 import Icon from '@/components/icons/Icon.vue';

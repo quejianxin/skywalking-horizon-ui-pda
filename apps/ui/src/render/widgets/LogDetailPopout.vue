@@ -26,27 +26,26 @@
   owns the trace jump — the popout just emits `jump-trace`.
 
   Props:
-    row        — the LogRow to show; `null` keeps the popout closed.
+    row        — OAP 或索引日志行；`null` 关闭弹窗。
     traceLink  — false drops the trace link, for a row opened from inside
                  its own trace.
   Emits:
     close      — dismiss (× button, Escape, backdrop).
     jump-trace — { traceId, ts } when the operator clicks the trace link.
 -->
-<script setup lang="ts">
+<script setup lang="ts" generic="TRow extends LogDisplayRow">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { LogRow } from '@/api/client';
 import Modal from '@/components/primitives/Modal.vue';
-import { detectFormat, prettyContent, type LogFormat } from './logContent';
+import { detectFormat, logFields, prettyContent, type LogDisplayRow, type LogFormat } from './logContent';
 import { copyText } from '@/utils/clipboard';
 
 const { t } = useI18n();
 
-const props = withDefaults(defineProps<{ row: LogRow | null; traceLink?: boolean }>(), { traceLink: true });
+const props = withDefaults(defineProps<{ row: TRow | null; traceLink?: boolean }>(), { traceLink: true });
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'jump-trace', payload: { traceId: string; ts: number }): void;
+  (e: 'jump-trace', payload: { traceId: string; ts: TRow['timestamp'] }): void;
 }>();
 
 function fmtTime(ts: number): string {
@@ -86,7 +85,8 @@ function onJumpTrace(): void {
     <div v-if="row" class="ld">
       <div class="ld-head">
         <div class="ld-head-l">
-          <span class="ld-time mono">{{ fmtTime(row.timestamp) }} · {{ fmtDate(row.timestamp) }}</span>
+          <span v-if="row.timestamp !== null" class="ld-time mono">{{ fmtTime(row.timestamp) }} · {{ fmtDate(row.timestamp) }}</span>
+          <span v-else class="ld-time mono">—</span>
           <span class="ld-fmt">{{ fmt!.toUpperCase() }}</span>
         </div>
         <div class="ld-ctrls">
@@ -100,15 +100,16 @@ function onJumpTrace(): void {
         <span v-if="row.endpointName" class="ld-meta-item">{{ t('Endpoint') }} <code>{{ row.endpointName }}</code></span>
         <span v-if="row.traceId" class="ld-meta-item">{{ t('Trace ID') }} <code class="mono">{{ row.traceId }}</code></span>
       </div>
+      <slot name="actions" :row="row" />
       <div class="ld-split">
         <pre class="ld-body">{{ prettyContent(row) }}</pre>
-        <aside v-if="row.tags.length > 0" class="ld-tags">
+        <aside v-if="logFields(row).length > 0" class="ld-tags">
           <table class="ld-tag-tbl">
             <thead><tr><th>{{ t('Key') }}</th><th>{{ t('Value') }}</th></tr></thead>
             <tbody>
-              <tr v-for="tg in row.tags" :key="`${tg.key}=${tg.value}`">
-                <td class="mono">{{ tg.key }}</td>
-                <td class="mono">{{ tg.value }}</td>
+              <tr v-for="(field, index) in logFields(row)" :key="index">
+                <td class="mono">{{ field.key }}</td>
+                <td class="mono">{{ field.value }}</td>
               </tr>
             </tbody>
           </table>

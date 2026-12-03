@@ -40,6 +40,7 @@ export type CaptureStep = 'MINUTE' | 'HOUR' | 'DAY';
 
 export interface CaptureDeps {
   config: ConfigSource;
+  externalLogs?: ToolContext['externalLogs'];
   fetch?: FetchLike;
   uiTemplateClient?: () => UITemplateClient;
   /** The caller. Tools gate on this, so an agent never sees more than the
@@ -77,6 +78,7 @@ export function createCaptureContext(deps: CaptureDeps): CapturedRun {
 
   const ctx: ToolContext = {
     config: deps.config,
+    externalLogs: deps.externalLogs,
     fetch: deps.fetch,
     uiTemplateClient: deps.uiTemplateClient,
     opts: buildOapOpts(cfg, deps.fetch),

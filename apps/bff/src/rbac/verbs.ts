@@ -96,12 +96,31 @@ export const VERBS = {
   /** 诊断服务：Trace 之上的规则诊断、SQL 模板聚合、锁等待、异步时段与
    *  线程归因。只读；Trace 原始数据仍受 `traces:read` 约束。 */
   diagnosisRead: 'diagnosis:read',
+  diagnosisTaskRead: 'diagnosis-task:read',
+  diagnosisTaskWrite: 'diagnosis-task:write',
+  diagnosisAuditRead: 'diagnosis-audit:read',
+  collectionRead: 'collection:read',
+  collectionWrite: 'collection:write',
+  agentDeliveryRead: 'agent-delivery:read',
+  agentDeliveryWrite: 'agent-delivery:write',
+  diagnosisPolicyRead: 'diagnosis-policy:read',
+  diagnosisPolicyWrite: 'diagnosis-policy:write',
+  diagnosisPolicyApprove: 'diagnosis-policy:approve',
+  diagnosisQuotaAll: 'diagnosis-policy:quota-all',
+  diagnosisToolsRead: 'diagnosis-tools:read',
+  diagnosisToolsRun: 'diagnosis-tools:run',
 
   /** 管理页 `/admin/log-sources`：Elasticsearch 日志数据源的读写。读权限会
    *  暴露集群地址与索引名，写权限可改地址（连同已存凭据生效），因此与
    *  `logs:read`（查日志）分开授权；两者都在 WILDCARD_EXEMPT_VERBS 中。 */
   logSourceRead: 'log-source:read',
   logSourceWrite: 'log-source:write',
+  externalLogsRead: 'external-logs:read',
+  logRuleRead: 'log-rule:read',
+  logRuleWrite: 'log-rule:write',
+  logRulePublish: 'log-rule:publish',
+  incidentRead: 'incident:read',
+  incidentAck: 'incident:ack',
 
   /** Connect an external agent over MCP. Separate from `ai:read` because the
    *  two differ in who runs the model: the assistant sends the conversation to
@@ -169,6 +188,29 @@ export const WILDCARD_EXEMPT_VERBS: ReadonlySet<Verb> = new Set<Verb>([
   'ai-settings:write',
   'log-source:read',
   'log-source:write',
+]);
+
+/** 新增治理能力只接受逐项授权，不随已有管理员角色或 OAuth 通配权限扩大。 */
+export const EXPLICIT_DIAGNOSIS_VERBS: ReadonlySet<Verb> = new Set<Verb>([
+  'diagnosis-task:read',
+  'diagnosis-task:write',
+  'diagnosis-audit:read',
+  'collection:read',
+  'collection:write',
+  'agent-delivery:read',
+  'agent-delivery:write',
+  'external-logs:read',
+  'log-rule:read',
+  'log-rule:write',
+  'log-rule:publish',
+  'incident:read',
+  'incident:ack',
+  'diagnosis-policy:read',
+  'diagnosis-policy:write',
+  'diagnosis-policy:approve',
+  'diagnosis-policy:quota-all',
+  'diagnosis-tools:read',
+  'diagnosis-tools:run',
 ]);
 
 /**
@@ -330,8 +372,9 @@ function matchOne(grant: Verb, required: Verb): boolean {
   // A layer-limited grant never answers a question that has no layer in it:
   // `metrics:read@GENERAL` must not open the overview or the 3D map.
   if (grant.includes('@')) return false;
-  if (grant === '*' || grant === 'admin') return true;
   if (grant === required) return true;
+  if (EXPLICIT_DIAGNOSIS_VERBS.has(required)) return false;
+  if (grant === '*' || grant === 'admin') return true;
   if (WILDCARD_EXEMPT_VERBS.has(required)) return false;
   // The grammar is at most three segments. `split(':', 3)` TRUNCATES rather
   // than failing, so without this a fourth segment is silently dropped and

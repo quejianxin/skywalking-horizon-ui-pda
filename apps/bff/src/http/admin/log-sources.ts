@@ -40,9 +40,9 @@ export interface LogSourcesAdminDeps extends AuthDeps {
     readonly writable: boolean;
     list(): LogSourceView[];
     runtime(id: string): LogSourceRecord;
-    create(input: LogSourceInput): LogSourceView;
-    update(id: string, input: LogSourceInput): LogSourceView;
-    remove(id: string): void;
+    create(input: LogSourceInput, actor: string): LogSourceView;
+    update(id: string, input: LogSourceInput, actor: string): LogSourceView;
+    remove(id: string, actor: string): void;
   };
 }
 
@@ -72,7 +72,7 @@ export function registerLogSourcesAdminRoutes(app: FastifyInstance, deps: LogSou
       });
     }
     try {
-      return reply.code(201).send(store.create(parsed.data));
+      return reply.code(201).send(store.create(parsed.data, req.session!.username));
     } catch (err) {
       return replyToStoreError(err, reply);
     }
@@ -90,7 +90,7 @@ export function registerLogSourcesAdminRoutes(app: FastifyInstance, deps: LogSou
       });
     }
     try {
-      return store.update(params.data.id, parsed.data);
+      return store.update(params.data.id, parsed.data, req.session!.username);
     } catch (err) {
       return replyToStoreError(err, reply);
     }
@@ -100,7 +100,7 @@ export function registerLogSourcesAdminRoutes(app: FastifyInstance, deps: LogSou
     const params = idParams.safeParse(req.params);
     if (!params.success) return reply.code(400).send({ code: 'BAD_LOG_SOURCE', message: '数据源 ID 不合法' });
     try {
-      store.remove(params.data.id);
+      store.remove(params.data.id, req.session!.username);
       return reply.code(204).send();
     } catch (err) {
       return replyToStoreError(err, reply);

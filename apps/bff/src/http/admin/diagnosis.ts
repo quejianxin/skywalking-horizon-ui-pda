@@ -15,81 +15,67 @@
  * limitations under the License.
  */
 
-/**
- * `/api/diagnosis*` — 诊断服务在 Horizon 里的唯一入口。
- *
- *   GET /api/diagnosis/status              — 是否已部署诊断服务
- *   GET /api/diagnosis/traces/:traceId     — 一个 Trace 的完整诊断
- *
- * Trace 列表、瀑布、日志、拓扑与告警仍由 SkyWalking 原生页面提供；这里
- * 只补 OAP 协议没有的推断，因此入口挂在 Trace 详情里，而不是另开一套
- * 管理台。令牌只在服务端使用，状态接口只报告是否配置，不回显任何配置值。
- */
-
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { FetchLike } from '@skywalking-horizon-ui/api-client';
+import { z } from 'zod';
 import type { AuthDeps } from '../../user/middleware.js';
 import { requireAuth } from '../../user/middleware.js';
+import { sessionHasVerb } from '../../rbac/policy.js';
 import { clientGone } from '../client-gone.js';
-import {
-  DiagnosisHttpError,
-  isDiagnosisConfigured,
-  isValidDiagnosisTraceId,
-  readTraceDiagnosis,
-} from '../../client/diag.js';
+import { readNativeDiagnosis, type NativeDiagnosisRequest } from '../../logic/diagnosis/read-native.js';
+
+import { nativeDiagnosisSchema } from '../../logic/diagnosis/native-request.js';
+
+const query = z.object({
+  source: z.literal('native'),
+  stage: z.enum(['default', 'cold']),
+  startMs: z.string().optional(),
+  endMs: z.string().optional(),
+  step: z.string().optional(),
+}).strict();
 
 export interface DiagnosisRouteDeps extends AuthDeps {
   fetch?: FetchLike;
+  tasksEnabled?: boolean;
+}
+
+function resolveRequest(traceId: string, input: unknown): NativeDiagnosisRequest | null {
+  const parsed = query.safeParse(input);
+  if (!parsed.success) return null;
+  const { stage, startMs, endMs, step } = parsed.data;
+  const window = startMs === undefined && endMs === undefined && step === undefined
+    ? null : { startMs: Number(startMs), endMs: Number(endMs), step };
+  const request = nativeDiagnosisSchema.safeParse({ traceId, context: { stage, window } });
+  return request.success ? request.data : null;
+}
+
+function requireTraceRead(deps: DiagnosisRouteDeps) {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!req.session || !sessionHasVerb(deps.config.current, req.session, 'traces:read')) {
+      return reply.code(403).send({ error: 'permission_denied', verb: 'traces:read' });
+    }
+  };
 }
 
 export function registerDiagnosisRoutes(app: FastifyInstance, deps: DiagnosisRouteDeps): void {
-  const auth = requireAuth(deps);
-
-  app.get(
-    '/api/diagnosis/status',
-    { preHandler: auth },
-    async (_req: FastifyRequest, reply: FastifyReply) =>
-      reply.send({ enabled: isDiagnosisConfigured(deps.config.current.diagnosis) }),
-  );
-
+  const preHandler = [requireAuth(deps), requireTraceRead(deps)];
+  app.get('/api/diagnosis/status', { preHandler }, async () => ({ enabled: true, tasksEnabled: deps.tasksEnabled === true }));
   app.get<{ Params: { traceId: string } }>(
-    '/api/diagnosis/traces/:traceId',
-    { preHandler: auth },
-    async (req: FastifyRequest<{ Params: { traceId: string } }>, reply: FastifyReply) => {
-      const { traceId } = req.params;
-      if (!isValidDiagnosisTraceId(traceId)) {
-        return reply.code(400).send({
-          code: 'BAD_TRACE_ID',
-          message: 'Trace ID 格式不合法',
-        });
+    '/api/diagnosis/traces/:traceId', { preHandler },
+    async (req, reply) => {
+      const input = resolveRequest(req.params.traceId, req.query);
+      if (!input) {
+        return reply.code(400).send({ code: 'BAD_TRACE_CONTEXT', message: 'Trace ID、来源、阶段或时间范围不合法' });
       }
-      const cfg = deps.config.current.diagnosis;
-      if (!isDiagnosisConfigured(cfg)) {
-        return reply.code(503).send({
-          code: 'DIAGNOSIS_NOT_CONFIGURED',
-          message: '诊断服务未部署：请由部署方设置 HORIZON_DIAG_URL 后重启 Horizon。',
-        });
-      }
+      const signal = clientGone(reply);
       try {
-        return reply.send(
-          await readTraceDiagnosis(cfg, traceId, { fetch: deps.fetch, signal: clientGone(reply) }),
-        );
-      } catch (err) {
-        if (!(err instanceof DiagnosisHttpError)) throw err;
-        if (err.status === 401 || err.status === 403) {
-          return reply.code(502).send({
-            code: 'DIAGNOSIS_AUTH_FAILED',
-            message: '诊断服务拒绝了请求：请检查 HORIZON_DIAG_TOKEN 是否与服务端令牌一致。',
-          });
-        }
-        return reply.code(502).send({
-          code: err.status === 0 ? 'DIAGNOSIS_UNREACHABLE' : 'DIAGNOSIS_FAILED',
-          message:
-            err.status === 0
-              ? '诊断服务不可达：请确认服务已启动、地址正确，并与 Horizon 在同一网络内。'
-              : '诊断服务返回错误，未能读取该 Trace 的诊断结果。',
-          details: { upstreamStatus: err.status },
-        });
+        const bundle = await readNativeDiagnosis(input, { ...deps, signal });
+        return reply.header('Cache-Control', 'no-store').send({ ...bundle, tasksEnabled: deps.tasksEnabled === true });
+      } catch (error) {
+        if (signal.aborted) return reply;
+        // 上游错误可能包含服务地址或原始证据，不写入用户可见的错误或审计。
+        req.log.warn({ kind: error instanceof Error ? error.name : 'unknown' }, '原生 Trace 诊断读取失败');
+        return reply.code(502).send({ code: 'DIAGNOSIS_TRACE_UNREACHABLE', message: '未能从 OAP 读取原生 Trace' });
       }
     },
   );

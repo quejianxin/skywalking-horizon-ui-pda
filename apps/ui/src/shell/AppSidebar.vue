@@ -154,7 +154,7 @@ function isLayerDiverged(key: string): boolean {
       </template>
       <!-- Exact match: `/alarms/<id>` is a named page, which has its own row. -->
       <RouterLink
-        v-if="auth.hasVerbOnSomeLayer('alarms:read')"
+        v-if="auth.hasVerbOnSomeLayer('alarms:read') || auth.hasVerb('incident:read')"
         to="/alarms"
         class="sw-nav-item"
         :class="{ 'is-active': isActiveExact('/alarms') }"

@@ -34,6 +34,7 @@
  */
 import { computed, reactive, ref, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRoute } from 'vue-router';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import InspectMetricChart from './InspectMetricChart.vue';
 import InspectCatalogDrawer from './InspectCatalogDrawer.vue';
@@ -56,6 +57,7 @@ import {
   bucketsBetween,
   formatForServer,
   formatLocal,
+  linkedTimeRange,
   parseLocal,
   signedMins,
 } from './inspectTime';
@@ -64,6 +66,7 @@ import { scopeShort, type ForeignForm, type Source } from './inspectTypes';
 import { copyText } from '@/utils/clipboard';
 
 const { t } = useI18n({ useScope: 'global' });
+const route = useRoute();
 
 type ChartKind = 'line' | 'bar' | 'area';
 
@@ -145,11 +148,12 @@ function presetLabel(label: string): string {
   return t(label);
 }
 
-const step = ref<InspectStep>('MINUTE');
-const start = ref<Date>(new Date(Date.now() - PRESETS[0]!.back));
-const end = ref<Date>(new Date());
+const linkedRange = linkedTimeRange(route.query.startMs, route.query.endMs);
+const step = ref<InspectStep>(linkedRange?.step ?? 'MINUTE');
+const start = ref<Date>(linkedRange?.start ?? new Date(Date.now() - PRESETS[0]!.back));
+const end = ref<Date>(linkedRange?.end ?? new Date());
 /** Which preset is "current". `null` once the operator manually edits. */
-const activePreset = ref<string | null>(PRESETS[0]!.label);
+const activePreset = ref<string | null>(linkedRange ? null : PRESETS[0]!.label);
 
 function applyPreset(p: Preset): void {
   step.value = p.step;
@@ -434,7 +438,7 @@ function hydrateBoardIfReady(): void {
   if (typeof saved.inspectorTopN === 'number' && saved.inspectorTopN > 0) {
     inspectorTopN.value = saved.inspectorTopN;
   }
-  if (typeof saved.activePreset === 'string' || saved.activePreset === null) {
+  if (!linkedRange && typeof saved.activePreset === 'string') {
     const preset = PRESETS.find((p) => p.label === saved.activePreset);
     if (preset) applyPreset(preset);
   }

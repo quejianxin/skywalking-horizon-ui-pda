@@ -28,6 +28,7 @@ import { TokenStore } from './user/tokens.js';
 import { LdapHealth } from './user/ldap-health.js';
 import { UserSeenCache } from './user/seen-cache.js';
 import { loadConfig, type ConfigSource, BootstrapError } from './config/loader.js';
+import { hasPersonalFactoryAdmin } from './config/personal-factory-admin.js';
 import type { HorizonConfig } from './config/schema.js';
 import { isGrantRecognised, parseGrant } from './rbac/verbs.js';
 import { makeRouteAuthHook } from './rbac/route-policy.js';
@@ -54,6 +55,14 @@ import { registerZipkinRoutes } from './http/query/zipkin.js';
 import { registerTraceQLRoutes } from './http/query/traceql.js';
 import { registerLogRoute } from './http/query/log.js';
 import { registerLogSearchRoutes } from './http/query/log-search.js';
+import { registerLogRuleRoutes } from './http/query/log-rules.js';
+import { registerLogIncidentRoutes } from './http/query/log-incidents.js';
+import { SavedLogViewStore } from './logic/log-search/views.js';
+import { parseAllowedHosts, parseWebhookChannels } from './logic/log-rules/dispatch.js';
+import { IncidentCaptureStore } from './logic/incident-capture/store.js';
+import { IncidentCaptureWorker } from './logic/incident-capture/worker.js';
+import { LogRuleEngine } from './logic/log-rules/engine.js';
+import { LogRuleStore } from './logic/log-rules/rule-store.js';
 import { registerEvaluationRecordRoute } from './http/query/evaluation-record.js';
 import { registerBrowserErrorsRoute } from './http/query/browser-errors.js';
 import { registerEventsRoute } from './http/query/events.js';
@@ -100,7 +109,22 @@ import { registerDebugRoutes } from './http/admin/live-debug.js';
 import { registerInspectRoutes } from './http/admin/inspect.js';
 import { registerOapConfigRoute } from './http/admin/oap-config.js';
 import { registerAlarmRulesRoutes } from './http/admin/alarm-rules.js';
+import { IngestDiagnosisClient } from './client/ingest-diagnosis.js';
+import { DiagnosisModelClient } from './client/diagnosis-model.js';
+import { CollectionStore } from './logic/collection/store.js';
+import { DiagnosisPolicyService } from './logic/diagnosis-policy/service.js';
+import { registerCollectionRoutes } from './http/admin/collection.js';
+import { registerAgentDeliveryRoutes } from './http/admin/agent-delivery.js';
+import { AgentDeliveryStore } from './logic/collection/agent-delivery.js';
+import { registerDiagnosisPolicyRoutes } from './http/admin/diagnosis-policy.js';
+import { registerDiagnosisAuditRoute, type AuditReader } from './http/admin/diagnosis-audit.js';
 import { registerDiagnosisRoutes } from './http/admin/diagnosis.js';
+import { registerDiagnosisTaskRoutes } from './http/admin/diagnosis-tasks.js';
+import { DiagnosisLogReferences } from './logic/diagnosis/log-references.js';
+import { parseBusinessMapping } from './logic/diagnosis/task-report.js';
+import { DiagnosisTaskStore } from './logic/diagnosis/task-store.js';
+import { DiagnosisTaskWorker } from './logic/diagnosis/task-worker.js';
+import { ensureDiagnosisDirectory } from './logic/diagnosis/storage.js';
 import { registerOverviewTemplatesAdminRoutes } from './http/admin/overview-templates.js';
 import { registerAuthStatusRoutes } from './http/admin/auth-status.js';
 import { registerAdminUsersRoute } from './http/admin/users.js';
@@ -244,7 +268,10 @@ app.setErrorHandler((err, req, reply) => {
 app.addHook('onSend', (req, reply, payload, done) => {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) reply.header(name, value);
   // Static assets are content-hashed and stay cacheable; API data never is.
-  if (isApiPath(req.url)) reply.header('Cache-Control', API_CACHE_CONTROL);
+  if (isApiPath(req.url)) {
+    const streaming = String(reply.getHeader('content-type') ?? '').startsWith('text/event-stream');
+    reply.header('Cache-Control', streaming ? `${API_CACHE_CONTROL}, no-transform` : API_CACHE_CONTROL);
+  }
   done(null, payload);
 });
 
@@ -252,6 +279,13 @@ app.addHook('onSend', (req, reply, payload, done) => {
 const HORIZON_VERSION = process.env.HORIZON_VERSION ?? '1.2.0-dev';
 
 const sessions = new SessionStore({ ttlMinutes: () => source.current.session.ttlMinutes });
+// 个人出厂入口一旦被替换或关闭，已签发的该账号会话立即失效。
+let factoryAdminEnabled = hasPersonalFactoryAdmin(source.current);
+source.onChange((next) => {
+  const enabled = hasPersonalFactoryAdmin(next);
+  if (factoryAdminEnabled && !enabled) sessions.destroyWhere((s) => s.authSource === 'local' && s.username === 'admin');
+  factoryAdminEnabled = enabled;
+});
 // API tokens ride the same pre-handler as the session cookie, so every route
 // accepts one under the verb policy it already declares (user/tokens.ts).
 const tokens = new TokenStore(source);
@@ -272,6 +306,10 @@ const oauthTokens = new OAuthTokenResolver(source, roleResolver);
 const audit = createAuditService({ audit: source.current.audit });
 
 const authDeps = { config: source, sessions, tokens, oauthTokens, audit };
+const diagnosisDir = process.env.HORIZON_DIAGNOSIS_STATE_DIR ?? '';
+if (diagnosisDir) ensureDiagnosisDirectory(diagnosisDir);
+const diagnosisLogRefs = diagnosisDir ? new DiagnosisLogReferences() : undefined;
+const businessMapping = parseBusinessMapping(process.env.HORIZON_DIAGNOSIS_BUSINESS_MAPPING ?? '');
 // AI 运行期设置：管理页把变更写入该文件，保存后立即生效；未配置文件时整块只读。
 const aiSettings = new AiSettingsStore({
   filePath: process.env.HORIZON_AI_SETTINGS_FILE ?? '',
@@ -404,8 +442,55 @@ registerTraceQLRoutes(app, {
   ...authDeps,
   uiTemplateClient: () => buildOapClients(source.current).uiTemplate(),
 });
-registerLogRoute(app, { ...authDeps });
-registerLogSearchRoutes(app, { ...authDeps, store: logSources });
+registerLogRoute(app, { ...authDeps, diagnosisLogRefs });
+const savedLogViews = openOptionalState('日志保存查询', () => new SavedLogViewStore(diagnosisDir));
+const logRules = openOptionalState('日志规则', () => new LogRuleStore(join(diagnosisDir, 'log-rules.sqlite')));
+const { channels: logRuleChannels, problems: logRuleChannelProblems } = parseWebhookChannels(
+  process.env.HORIZON_LOG_RULE_CHANNELS ?? '',
+  parseAllowedHosts(process.env.HORIZON_LOG_RULE_WEBHOOK_ALLOWED_HOSTS ?? ''),
+);
+for (const problem of logRuleChannelProblems) logger.warn(problem);
+const logRuleEngine = logRules ? new LogRuleEngine({ rules: logRules, sources: logSources, channels: logRuleChannels,
+  reportError: (stage, error) => logger.error({ stage, kind: error instanceof Error ? error.name : 'unknown' }, '日志规则调度失败'),
+}) : undefined;
+const captureEnabled = process.env.HORIZON_LOG_INCIDENT_CAPTURE_ENABLED === '1';
+const incidentCaptures = logRules ? openOptionalState('日志事件留证', () => {
+  if (!captureEnabled && !IncidentCaptureStore.exists(logRules.db)) return undefined;
+  const readSetting = (value: string | undefined) => value === undefined ? undefined : Number(value);
+  return new IncidentCaptureStore(logRules.db, captureEnabled ? {
+    preMinutes: readSetting(process.env.HORIZON_LOG_INCIDENT_CAPTURE_PRE_MINUTES),
+    postMinutes: readSetting(process.env.HORIZON_LOG_INCIDENT_CAPTURE_POST_MINUTES),
+    retentionDays: readSetting(process.env.HORIZON_LOG_INCIDENT_CAPTURE_RETENTION_DAYS),
+  } : {});
+}) : undefined;
+const captureWorker = logRules && incidentCaptures ? new IncidentCaptureWorker({
+  store: incidentCaptures, rules: logRules, sources: logSources, isCaptureEnabled: captureEnabled,
+  reportError: (stage, error) => logger.error({ stage, kind: error instanceof Error ? error.name : 'unknown' }, '日志事件留证任务失败'),
+}) : undefined;
+if (captureWorker) app.addHook('onReady', async () => captureWorker.start());
+if (logRuleEngine && process.env.HORIZON_LOG_RULE_ENGINE_ENABLED === '1') {
+  app.addHook('onReady', async () => logRuleEngine.start());
+}
+app.addHook('preClose', async () => {
+  await Promise.all([logRuleEngine?.stop(), captureWorker?.stop()]);
+});
+app.addHook('onClose', async () => {
+  savedLogViews?.close();
+  logRules?.close();
+});
+registerLogSearchRoutes(app, { ...authDeps, store: logSources, views: savedLogViews, diagnosisLogRefs });
+registerLogRuleRoutes(app, { ...authDeps, rules: logRules, engine: logRuleEngine, sources: logSources, channels: logRuleChannels });
+registerLogIncidentRoutes(app, { ...authDeps, incidents: logRuleEngine?.incidents, captures: incidentCaptures, captureEnabled });
+
+function openOptionalState<T>(label: string, create: () => T): T | undefined {
+  if (!diagnosisDir) return undefined;
+  try {
+    return create();
+  } catch (error) {
+    logger.error({ label, kind: error instanceof Error ? error.name : 'unknown' }, '可选日志状态存储不可用');
+    return undefined;
+  }
+}
 registerEvaluationRecordRoute(app, { ...authDeps });
 registerBrowserErrorsRoute(app, { ...authDeps });
 registerEventsRoute(app, { ...authDeps });
@@ -431,6 +516,7 @@ registerAiRoutes(app, {
   uiTemplateClient: () => buildOapClients(source.current).uiTemplate(),
   access: accessDeps,
   settings: aiSettings,
+  logSources,
 });
 registerAiSettingsAdminRoutes(app, { ...authDeps, settings: aiSettings });
 registerLogSourcesAdminRoutes(app, { ...authDeps, store: logSources });
@@ -443,6 +529,7 @@ registerMcpRoutes(app, {
   uiTemplateClient: () => buildOapClients(source.current).uiTemplate(),
   version: HORIZON_VERSION,
   access: accessDeps,
+  logSources,
 });
 registerPreflightRoutes(app, { ...authDeps });
 registerTtlRoute(app, { ...authDeps });
@@ -498,7 +585,36 @@ registerDebugRoutes(app, { ...authDeps });
 registerInspectRoutes(app, { ...authDeps });
 registerOapConfigRoute(app, { ...authDeps });
 registerAlarmRulesRoutes(app, { ...authDeps });
-registerDiagnosisRoutes(app, { ...authDeps });
+registerDiagnosisRoutes(app, { ...authDeps, tasksEnabled: Boolean(diagnosisLogRefs) });
+const ingest = new IngestDiagnosisClient({
+  baseUrl: process.env.HORIZON_INGEST_URL, opsToken: process.env.HORIZON_INGEST_OPS_TOKEN,
+  policyVersion: process.env.HORIZON_COLLECTION_POLICY_VERSION,
+});
+const collection = diagnosisDir ? new CollectionStore(join(diagnosisDir, 'collection.sqlite')) : undefined;
+registerCollectionRoutes(app, { ...authDeps, ingest, store: collection });
+registerAgentDeliveryRoutes(app, authDeps, new AgentDeliveryStore(
+  process.env.HORIZON_AGENT_DELIVERY_DIR, process.env.HORIZON_AGENT_DELIVERY_KEY_FILE,
+));
+const auditReaders: AuditReader[] = [(filter) => logSources.listAudit(filter)];
+if (logRules) auditReaders.push((filter) => logRules.listAudit(filter));
+if (diagnosisLogRefs) {
+  const store = new DiagnosisTaskStore(join(diagnosisDir, 'tasks.sqlite'));
+  const policy = new DiagnosisPolicyService({
+    filePath: join(diagnosisDir, 'policy.sqlite'), settings: aiSettings, modelAdapter: new DiagnosisModelClient(aiSettings),
+  });
+  const worker = new DiagnosisTaskWorker(store, (error) => {
+    app.log.error({ kind: error instanceof Error ? error.name : 'unknown' }, '诊断任务执行失败');
+  });
+  registerDiagnosisPolicyRoutes(app, { ...authDeps, policy, tasks: store });
+  registerDiagnosisTaskRoutes(app, {
+    ...authDeps, store, worker, policy, ingest, logRefs: diagnosisLogRefs, mapping: businessMapping, logSources,
+    incidentInvestigation: logRules && logRuleEngine
+      ? { rules: logRules, incidents: logRuleEngine.incidents, sources: logSources } : undefined,
+  });
+  auditReaders.push((filter) => store.listAudit(filter), (filter) => policy.audit(filter));
+}
+if (collection) auditReaders.push((filter) => collection.listAudit(filter));
+registerDiagnosisAuditRoute(app, authDeps, auditReaders);
 registerOverviewTemplatesAdminRoutes(app, { ...authDeps });
 registerAuthStatusRoutes(app, { ...authDeps, ldapHealth });
 registerAdminUsersRoute(app, { config: source, seenCache });

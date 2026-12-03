@@ -45,6 +45,8 @@ const GATES: ReadonlyArray<{ verb: string; rows: string[]; paths: string[] }> = 
   { verb: 'ttl:read', rows: ['Data retention'], paths: ['/operate/ttl'] },
   { verb: 'config:read', rows: ['OAP configuration'], paths: ['/operate/config'] },
   { verb: 'alarm-rule:read', rows: ['Alerting rules'], paths: ['/operate/alerting-rules'] },
+  { verb: 'log-rule:read', rows: ['Log rules'], paths: ['/operate/log-rules'] },
+  { verb: 'incident:read', rows: ['Log incidents'], paths: ['/operate/log-incidents'] },
   {
     verb: 'rule:read',
     rows: ['DSL management'],
@@ -83,11 +85,13 @@ const GATES: ReadonlyArray<{ verb: string; rows: string[]; paths: string[] }> = 
   { verb: 'setup:read', rows: ['Global defaults'], paths: ['/admin/global-defaults'] },
   { verb: 'ai-settings:read', rows: ['AI assistant settings'], paths: ['/admin/ai-settings'] },
   { verb: 'log-source:read', rows: ['Log sources'], paths: ['/admin/log-sources'] },
-  { verb: 'logs:read', rows: ['Log search'], paths: ['/logs'] },
   { verb: 'user:read', rows: ['Users'], paths: ['/admin/users'] },
   { verb: 'auth:read', rows: ['Auth status'], paths: ['/admin/auth-status'] },
   { verb: 'role:read', rows: ['Roles & permissions'], paths: ['/admin/roles'] },
   { verb: 'audit:read', rows: ['Login audit'], paths: ['/admin/audit'] },
+  { verb: 'diagnosis-task:read', rows: ['Diagnosis tasks'], paths: ['/operate/diagnosis-tasks'] },
+  { verb: 'collection:read', rows: ['Collection'], paths: ['/admin/collection'] },
+  { verb: 'diagnosis-audit:read', rows: ['Diagnosis audit'], paths: ['/admin/diagnosis-audit'] },
 ];
 
 /** The verbs the shell's own nav blocks are gated on — no static-menu entry

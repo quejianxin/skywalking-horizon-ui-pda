@@ -46,7 +46,7 @@ import { overFetchSize, takeOverFetched } from '../../logic/paging/read-page.js'
 import { fmtSecond, getServerOffsetMinutes } from '../../util/window.js';
 import { buildEndpointId, buildInstanceId, buildServiceId } from '../../util/entityId.js';
 import { fetchNativeList, type TraceListBody } from './trace.js';
-import { fetchLogs } from './log.js';
+import { fetchLogs } from '../../logic/log-search/oap.js';
 import { fetchBrowserErrors } from './browser-errors.js';
 import { zipkinFetchTraces, zipkinLookupTraces } from '../../client/zipkin.js';
 

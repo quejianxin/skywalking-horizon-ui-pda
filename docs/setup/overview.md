@@ -43,7 +43,7 @@ oap:
 
 ### 3. Add at least one local user
 
-With no users configured, Horizon starts but no login can succeed. Generate an Argon2id hash with the source checkout helper or any Argon2id-capable password tool:
+仅绑定回环地址、未配置认证名单，且当前系统用户已启用 `~/.config/horizon/personal-local-admin`（内容 `enabled`，权限 `0600`）的个人实例，可先用 `admin / admin` 登录。该偏好按系统用户全局生效，不进入镜像或通用部署。网络部署或需要自定义凭据时，请生成 Argon2id 哈希并配置自己的账号：
 
 ```sh
 pnpm --filter bff cli:hash

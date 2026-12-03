@@ -469,7 +469,7 @@ const namingTest = computed<NamingTestResult>(() => {
         <div class="kicker">{{ t('Admin') }}</div>
         <h1>{{ t('Layer dashboards') }}</h1>
         <p class="lede">
-          {{ t('Each layer ships with a JSON template (alias, components, metric columns, widgets). Pick a layer on the left, switch scopes (service / instance / endpoint / trace / profiling), edit widgets in place. Edits write to OAP via the UI-template REST surface — bundled JSON is the seed + read-only fallback.') }}
+          {{ t('Pick a layer and scope to edit its dashboard. Live mode reads and publishes to the OAP template store. Bundled templates are available in explicit read-only mode or bundled preview.') }}
         </p>
       </div>
     </header>

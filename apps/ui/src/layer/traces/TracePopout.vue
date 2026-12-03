@@ -85,8 +85,13 @@ const selectedSpan = ref<NativeSpan | null>(null);
 const logsOpen = ref<'trace' | 'span' | null>(null);
 watch([traceIdRef, selectedSpan], () => { logsOpen.value = null; });
 
-// 诊断入口的开关见 useDiagnosisGate（探测同时承担授权）。
-const { enabled: diagnosisEnabled, open: diagnosisOpen } = useDiagnosisGate(traceIdRef);
+const diagnosisContext = computed(() => {
+  const detail = nativeDetail.value;
+  return detail?.traceId === traceIdRef.value && spans.value.some((span) => span.traceId === traceIdRef.value)
+    ? detail?.readContext ?? null
+    : null;
+});
+const { enabled: diagnosisEnabled, open: diagnosisOpen } = useDiagnosisGate(traceIdRef, diagnosisContext);
 watch([traceIdRef, spans], () => {
   selectedSpan.value = null;
   const segmentId = String(route.query[TRACE_POPOUT_SEGMENT] ?? '');
@@ -483,7 +488,7 @@ function nativeSpanError(s: NativeSpan): boolean { return s.isError; }
       :end-ms="lastEnd"
       @close="logsOpen = null"
     />
-    <TraceDiagnosisPopout :open="diagnosisOpen" :trace-id="openTraceId" @close="diagnosisOpen = false" />
+    <TraceDiagnosisPopout :open="diagnosisOpen" :trace-id="openTraceId" :context="diagnosisContext" @close="diagnosisOpen = false" />
   </div>
 </template>
 

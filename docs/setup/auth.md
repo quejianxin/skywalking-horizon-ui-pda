@@ -48,12 +48,12 @@ The two blocks are **mutually exclusive at runtime**. Leaving the inactive block
 
 | Field | Type | Default | Required | Notes |
 |---|---|---|---|---|
-| `local.users` | array | `[]` | required for local login | Array of user objects. Empty means the BFF boots but every local login is rejected. |
+| `local.users` | array | 未指定时见下方 | 网络部署的本机登录必填 | 本机账号名单。显式空列表不允许口令登录。 |
 | `local.users[].username` | string (min 1) | — | yes | Unique login name. |
 | `local.users[].passwordHash` | string (min 1) | — | yes | Argon2id hash. Generate via `pnpm --filter bff cli:hash`. Never store plain passwords. |
 | `local.users[].roles` | string[] | `[]` | no | Roles assigned to this user. Empty array means no permissions (sessions still created; UI shows "no access" for everything). |
 
-See [Local Backend](../access-control/local-backend.md) for hash generation and operational notes.
+未指定账号时，只有当前系统用户已启用私有偏好文件 `~/.config/horizon/personal-local-admin`（内容 `enabled`，权限 `0600`，所有者为本人），且实例只监听回环、未配置其他认证，才提供 `admin / admin`。该偏好按系统用户全局生效，适用于其本机启动的所有 Horizon，不随安装目录、镜像或通用配置分发。当前认证名单非空、配置了外部认证或代理、明确清空名单时，不会添加默认管理员；关闭偏好或写入显式名单后，出厂账号会话立即失效。不要将通过代理、隧道或端口转发公开的实例当作个人本机实例。
 
 ## `auth.ldap`
 

@@ -17,6 +17,7 @@
 
 // 诊断服务：Trace 详情里的规则结论、SQL 聚合、锁等待、异步与线程归因。
 
+import type { NativeTraceReadContext } from '@skywalking-horizon-ui/api-client';
 import type { BffClient } from '../client';
 
 export interface DiagnosisFinding {
@@ -115,6 +116,12 @@ export interface DiagnosisThreads {
 export interface DiagnosisTraceBundle {
   traceId: string;
   traceMissing: boolean;
+  source: 'native';
+  tasksEnabled?: boolean;
+  context: NativeTraceReadContext;
+  lookupStep: 'MINUTE' | 'HOUR' | 'DAY' | null;
+  version: string;
+  operations: Array<{ service: string; endpoint: string; spanRef: string; durationMs: number; isError: boolean }>;
   summary: DiagnosisSummary;
   ruleReport: DiagnosisRuleReport;
   sql: DiagnosisSql;
@@ -130,10 +137,19 @@ export class DiagnosisApi {
     return this.bff.request<{ enabled: boolean }>('GET', '/api/diagnosis/status');
   }
 
-  trace(traceId: string): Promise<DiagnosisTraceBundle> {
+  trace(traceId: string, context: NativeTraceReadContext, signal?: AbortSignal): Promise<DiagnosisTraceBundle> {
+    const qs = new URLSearchParams({ source: 'native', stage: context.stage });
+    if (context.window) {
+      qs.set('startMs', String(context.window.startMs));
+      qs.set('endMs', String(context.window.endMs));
+      qs.set('step', context.window.step);
+    }
     return this.bff.request<DiagnosisTraceBundle>(
       'GET',
-      `/api/diagnosis/traces/${encodeURIComponent(traceId)}`,
+      `/api/diagnosis/traces/${encodeURIComponent(traceId)}?${qs}`,
+      undefined,
+      undefined,
+      signal,
     );
   }
 }

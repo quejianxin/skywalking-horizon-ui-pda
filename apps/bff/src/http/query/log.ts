@@ -34,10 +34,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type {
   FetchLike,
   LogFacetsResponse,
-  LogKeyValue,
   LogQueryRequest,
   LogRow,
-  LogTagFilter,
   LogsResponse,
   TraceLogsResponse,
 } from '@skywalking-horizon-ui/api-client';
@@ -46,19 +44,22 @@ import type { AuthDeps } from '../../user/middleware.js';
 import { clientGone } from '../client-gone.js';
 import { getOapCapabilities } from '../../logic/oap/capabilities.js';
 import { requireAuth } from '../../user/middleware.js';
-import { buildOapOpts, type GraphqlOptions } from '../../client/graphql.js';
+import { buildOapOpts } from '../../client/graphql.js';
 import { serviceScopeOf } from '../../logic/oap/service-scope.js';
 import {
   readPage,
   type OapPaging,
-  type PagedQuerySpec,
 } from '../../logic/paging/read-page.js';
+import { fetchLogs, LOG_PAGE, type OapLogRow } from '../../logic/log-search/oap.js';
 import { withColdStage } from '../../util/duration.js';
 import { fmtSecond, getServerOffsetMinutes } from '../../util/window.js';
+import { sessionHasVerb } from '../../rbac/policy.js';
+import type { DiagnosisLogReferences } from '../../logic/diagnosis/log-references.js';
 import { ServiceLookupUnavailable } from '../../logic/services/service-identity.js';
 
 export interface LogRouteDeps extends AuthDeps {
   fetch?: FetchLike;
+  diagnosisLogRefs?: DiagnosisLogReferences;
 }
 
 const DEFAULT_WINDOW_MIN = 30;
@@ -83,7 +84,7 @@ function defaultWindow(
   offsetMinutes: number,
   minutes?: number,
   explicit?: { startMs?: number; endMs?: number },
-): { start: string; end: string } {
+): { start: string; end: string; startMs: number; endMs: number } {
   if (
     typeof explicit?.startMs === 'number' &&
     typeof explicit.endMs === 'number' &&
@@ -94,6 +95,7 @@ function defaultWindow(
     // recent slice is kept rather than refusing outright.
     const from = Math.max(explicit.startMs, explicit.endMs - MAX_WINDOW_MIN * 60_000);
     return {
+      startMs: from, endMs: explicit.endMs,
       start: fmtSecond(from, offsetMinutes),
       end: fmtSecond(explicit.endMs, offsetMinutes),
     };
@@ -103,166 +105,32 @@ function defaultWindow(
     : DEFAULT_WINDOW_MIN;
   const endMs = Date.now();
   const startMs = endMs - m * 60_000;
-  return { start: fmtSecond(startMs, offsetMinutes), end: fmtSecond(endMs, offsetMinutes) };
-}
-
-const LOG_ROW_SELECTION = `
-        serviceName
-        serviceId
-        serviceInstanceName
-        serviceInstanceId
-        endpointName
-        endpointId
-        traceId
-        timestamp
-        contentType
-        content
-        tags { key value }`;
-
-/** OAP's `Logs` type carries `errorReason` / `logs` / `debuggingTrace` — no
- *  total and no has-more, so paging facts come from the over-fetch seam. */
-const LOG_PAGE: PagedQuerySpec = {
-  operationName: 'QueryLogs',
-  conditionType: 'LogQueryCondition',
-  field: 'queryLogs',
-  rowsField: 'logs',
-  rowsSelection: LOG_ROW_SELECTION,
-  probeSelection: 'timestamp',
-};
-
-interface OapLogRow {
-  serviceName?: string | null;
-  serviceId?: string | null;
-  serviceInstanceName?: string | null;
-  serviceInstanceId?: string | null;
-  endpointName?: string | null;
-  endpointId?: string | null;
-  traceId?: string | null;
-  timestamp: number;
-  contentType: string;
-  content: string;
-  tags?: LogKeyValue[] | null;
-}
-
-function mapLogRow(r: OapLogRow): LogRow {
-  return {
-    serviceName: r.serviceName ?? null,
-    serviceId: r.serviceId ?? null,
-    serviceInstanceName: r.serviceInstanceName ?? null,
-    serviceInstanceId: r.serviceInstanceId ?? null,
-    endpointName: r.endpointName ?? null,
-    endpointId: r.endpointId ?? null,
-    traceId: r.traceId ?? null,
-    timestamp: r.timestamp,
-    contentType: r.contentType,
-    content: r.content,
-    tags: r.tags ?? [],
-  };
-}
-
-/** Entity ids the log query scopes by — all PRE-RESOLVED by the caller
- *  (no `listServices(layer)` lookup, no name → id resolution). The
- *  per-layer route resolves a name first; explore forwards ids it
- *  already minted. */
-export interface LogFetchScope {
-  serviceId?: string | null;
-  serviceInstanceId?: string | null;
-  endpointId?: string | null;
-  traceId?: string | null;
-  /** Narrow `traceId` to one native span; ignored without a trace id. */
-  segmentId?: string | null;
-  spanId?: number | null;
-  /** Narrow `traceId` to one OTLP or Zipkin span. */
-  otlpSpanId?: string | null;
-  keywordsOfContent?: string[];
-  tags?: LogTagFilter[];
-  /** OAP orders by timestamp, newest first unless told otherwise. */
-  queryOrder?: 'ASC' | 'DES';
-}
-
-/** `TraceScopeCondition`. Span id 0 is a span — a segment's first. */
-function relatedTraceOf(traceId: string, scope: LogFetchScope): Record<string, unknown> {
-  return {
-    traceId,
-    ...(scope.segmentId ? { segmentId: scope.segmentId } : {}),
-    ...(typeof scope.spanId === 'number' ? { spanId: scope.spanId } : {}),
-    ...(scope.otlpSpanId ? { otlpSpanId: scope.otlpSpanId } : {}),
-  };
-}
-
-/** Build the `LogQueryCondition` for one paging pair. Curried over the
- *  already-resolved window so the page and its next-page probe read the same
- *  range — a second `defaultWindow()` call would drift by the round-trip. */
-function logCondition(
-  scope: LogFetchScope,
-  window: { start: string; end: string },
-  coldStage: boolean,
-): (paging: OapPaging) => Record<string, unknown> {
-  return (paging) => ({
-    ...(scope.serviceId ? { serviceId: scope.serviceId } : {}),
-    ...(scope.serviceInstanceId ? { serviceInstanceId: scope.serviceInstanceId } : {}),
-    ...(scope.endpointId ? { endpointId: scope.endpointId } : {}),
-    ...(scope.traceId ? { relatedTrace: relatedTraceOf(scope.traceId, scope) } : {}),
-    ...(scope.keywordsOfContent && scope.keywordsOfContent.length > 0
-      ? { keywordsOfContent: scope.keywordsOfContent }
-      : {}),
-    ...(scope.tags && scope.tags.length > 0 ? { tags: scope.tags } : {}),
-    ...(scope.queryOrder ? { queryOrder: scope.queryOrder } : {}),
-    queryDuration: {
-      start: window.start,
-      end: window.end,
-      step: 'SECOND',
-      ...(coldStage ? { coldStage: true } : {}),
-    },
-    paging,
-  });
-}
-
-/** Run OAP's `queryLogs(LogQueryCondition)` for a pre-resolved scope +
- *  SECOND-precision window + page, and map the rows to {@link LogRow}.
- *  Shared by the per-layer Logs route and the cross-layer Log inspect
- *  branch. Soft-fails to `reachable: false` on any OAP error. */
-export async function fetchLogs(
-  opts: GraphqlOptions,
-  scope: LogFetchScope,
-  window: { start: string; end: string },
-  paging: OapPaging,
-  coldStage: boolean,
-): Promise<LogsResponse> {
-  try {
-    const page = await readPage<OapLogRow>(
-      opts,
-      LOG_PAGE,
-      logCondition(scope, window, coldStage),
-      paging,
-    );
-    return {
-      generatedAt: Date.now(),
-      query: {},
-      pageNum: page.pageNum,
-      pageSize: page.pageSize,
-      hasNext: page.hasNext,
-      logs: page.rows.map(mapLogRow),
-      reachable: true,
-    };
-  } catch (err) {
-    return {
-      generatedAt: Date.now(),
-      query: {},
-      pageNum: paging.pageNum,
-      pageSize: paging.pageSize,
-      hasNext: false,
-      logs: [],
-      reachable: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+  return { startMs, endMs, start: fmtSecond(startMs, offsetMinutes), end: fmtSecond(endMs, offsetMinutes) };
 }
 
 interface LogBody extends LogQueryRequest {
   /** Name half of the picked service's identity; `serviceId` (on
    *  `LogQueryRequest`) is the half the log condition queries with. */
   service?: string;
+}
+
+function attachDiagnosisReferences(
+  rows: LogRow[], req: FastifyRequest, deps: LogRouteDeps, window: { startMs: number; endMs: number },
+): LogRow[] {
+  const { session } = req;
+  const { diagnosisLogRefs: references } = deps;
+  if (!references || !session || req.authKind !== 'session') return rows;
+  if (!['logs:read', 'diagnosis-task:read', 'diagnosis-task:write']
+    .every((verb) => sessionHasVerb(deps.config.current, session, verb))) return rows;
+  return rows.map((row) => {
+    const diagnosisRef = references.issue(session, {
+      source: 'oap', stage: req.coldStage ? 'cold' : 'default',
+      window: { startMs: window.startMs, endMs: window.endMs },
+      timestamp: row.timestamp, traceId: row.traceId, message: row.content,
+      level: row.tags.find(({ key }) => key === 'level' || key === 'log.level')?.value ?? null,
+    });
+    return { ...row, diagnosisRef };
+  });
 }
 
 export function registerLogRoute(app: FastifyInstance, deps: LogRouteDeps): void {
@@ -329,9 +197,8 @@ export function registerLogRoute(app: FastifyInstance, deps: LogRouteDeps): void
           return reply.send({ ...res, logs: [], hasNext: false, reachable: false, error: err.message, query: body } satisfies LogsResponse);
         }
       }
-      // Echo the operator's query (the shared helper returns an empty
-      // echo since it's entity-agnostic).
-      return reply.send({ ...res, query: body } satisfies LogsResponse);
+      const logs = attachDiagnosisReferences(res.logs, req, deps, window);
+      return reply.send({ ...res, logs, query: body } satisfies LogsResponse);
     },
   );
 

@@ -88,7 +88,7 @@ function layerChildren(): RouteRecordRaw[] {
     tab('traceql-native-trace', traceql),
     tab('traceql-zipkin-trace', traceql),
     tab('traceql-otlp-trace', traceql),
-    tab('logs', () => import('@/layer/logs/LayerLogsView.vue')),
+    tab('logs', () => import('@/layer/logs/LayerLogsEntry.vue')),
     // Owns its provider picker: the view draws it from the `logs:read`
     // evaluation catalog so a logs-only role can pick a provider, where the
     // shell's picker needs the metrics roster.
@@ -153,15 +153,6 @@ const shellRoutes: RouteRecordRaw[] = [
   // OAP `getAlarm` proxy + background-traffic timeline + per-layer
   // grouping. Read-only; OAP auto-recovers, no acknowledge / silence.
   { path: 'alarms', name: 'alarms', component: () => import('@/features/alarms/AlarmsView.vue') },
-  // Elasticsearch 日志检索 — 跨层页面，不属于某个 OAP 服务，因此不走
-  // `layer/:layerKey` 路由。与 OAP 日志页同属 `logs:read`；数据源由管理页
-  // 配置，页面只从中挑一个。
-  {
-    path: 'logs',
-    name: 'log-search',
-    component: () => import('@/features/log-search/LogSearchView.vue'),
-    meta: { verb: 'logs:read' },
-  },
   // A named alarm page: the same view over the same alarms, arranged by that
   // page's pins. Moving between pages reuses the component instance, so the
   // view resets itself when `pageId` changes.
@@ -178,6 +169,24 @@ const shellRoutes: RouteRecordRaw[] = [
   // name two concepts.
   { path: 'account', name: 'account', component: () => import('@/features/account/AccountView.vue') },
   // 3D Infra Map lives as a TOP-LEVEL standalone route OUTSIDE
+  {
+    path: 'operate/log-rules/:id?',
+    name: 'log-rules',
+    component: () => import('@/features/operate/log-alerts/LogRulesView.vue'),
+    meta: { verb: 'log-rule:read' },
+  },
+  {
+    path: 'operate/log-incidents/:id?',
+    name: 'log-incidents',
+    component: () => import('@/features/operate/log-alerts/LogIncidentsView.vue'),
+    meta: { verb: 'incident:read' },
+  },
+  {
+    path: 'operate/diagnosis-tasks',
+    name: 'diagnosis-tasks',
+    component: () => import('@/features/operate/diagnosis/DiagnosisTasksView.vue'),
+    meta: { verb: 'diagnosis-task:read' },
+  },
   {
     path: 'operate/cluster',
     component: () => import('@/features/operate/cluster/ClusterStatusView.vue'),
@@ -340,6 +349,18 @@ const shellRoutes: RouteRecordRaw[] = [
     name: 'admin-ai-settings',
     component: () => import('@/features/admin/ai-settings/AiSettingsView.vue'),
     meta: { verb: 'ai-settings:read' },
+  },
+  {
+    path: 'admin/collection',
+    name: 'admin-collection',
+    component: () => import('@/features/admin/collection/CollectionView.vue'),
+    meta: { verb: 'collection:read' },
+  },
+  {
+    path: 'admin/diagnosis-audit',
+    name: 'admin-diagnosis-audit',
+    component: () => import('@/features/admin/diagnosis-audit/DiagnosisAuditView.vue'),
+    meta: { verb: 'diagnosis-audit:read' },
   },
   {
     path: 'admin/log-sources',

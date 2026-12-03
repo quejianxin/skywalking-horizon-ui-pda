@@ -20,44 +20,60 @@
   补 OAP 协议没有的跨 Span 推断。
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import type { NativeTraceReadContext } from '@skywalking-horizon-ui/api-client';
 import { useI18n } from 'vue-i18n';
 import Modal from '@/components/primitives/Modal.vue';
 import Icon from '@/components/icons/Icon.vue';
 import { bffClient, type DiagnosisTraceBundle } from '@/api/client';
+import DiagnosisTaskSubmit from '@/layer/DiagnosisTaskSubmit.vue';
+import { useAuthStore } from '@/state/auth';
 
 const { t } = useI18n({ useScope: 'global' });
+const auth = useAuthStore();
+const canSubmit = computed(() => auth.hasVerb('diagnosis-task:read') && auth.hasVerb('diagnosis-task:write'));
 
-const props = defineProps<{ open: boolean; traceId: string | null }>();
+const props = defineProps<{ open: boolean; traceId: string | null; context: NativeTraceReadContext | null }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
 const bundle = ref<DiagnosisTraceBundle | null>(null);
 const loading = ref(false);
 const error = ref<string | null>(null);
-let round = 0;
+let controller: AbortController | null = null;
 
-async function load(): Promise<void> {
-  if (!props.traceId) return;
-  const mine = ++round;
-  loading.value = true;
+function reset(): void {
+  controller?.abort();
+  controller = null;
+  loading.value = false;
   error.value = null;
   bundle.value = null;
+}
+
+async function load(): Promise<void> {
+  reset();
+  if (!props.open || !props.traceId || !props.context) return;
+  const current = new AbortController();
+  controller = current;
+  loading.value = true;
   try {
-    const next = await bffClient.diagnosis.trace(props.traceId);
-    if (mine === round) bundle.value = next;
+    const next = await bffClient.diagnosis.trace(props.traceId, props.context, current.signal);
+    if (!current.signal.aborted) bundle.value = next;
   } catch (err) {
-    if (mine === round) error.value = err instanceof Error ? err.message : String(err);
+    if (!current.signal.aborted) error.value = err instanceof Error ? err.message : String(err);
   } finally {
-    if (mine === round) loading.value = false;
+    if (current === controller) loading.value = false;
   }
 }
 
-watch(
-  () => [props.open, props.traceId] as const,
-  ([open]) => { if (open) void load(); },
-  { immediate: true },
-);
+watch(() => [props.open, props.traceId, props.context] as const, () => { void load(); }, { immediate: true });
+onBeforeUnmount(reset);
 
+const windowLabel = computed(() => {
+  const window = bundle.value?.context.window;
+  return window
+    ? `${new Date(window.startMs).toLocaleString()} – ${new Date(window.endMs).toLocaleString()}`
+    : t('No explicit time window');
+});
 const findings = computed(() => bundle.value?.ruleReport.findings ?? []);
 const sql = computed(() => bundle.value?.sql.aggregates ?? []);
 const locks = computed(() => bundle.value?.locks.waits ?? []);
@@ -85,8 +101,27 @@ function count(value: number | undefined): string {
         <button class="sw-btn small" type="button" @click="load">{{ t('Retry') }}</button>
       </div>
       <template v-else-if="bundle">
-        <div v-if="bundle.traceMissing" class="dx-notice">{{ t('The diagnosis service has no record of this trace.') }}</div>
+        <p class="dx-model-note">
+          {{ t('Native SkyWalking Trace') }} · {{ bundle.context.stage === 'cold' ? t('Cold only') : t('Default stage') }} · {{ windowLabel }}
+          <template v-if="bundle.lookupStep"> · {{ t('Lookup step') }}: {{ bundle.lookupStep }}</template>
+          · {{ t('Rule version') }}: {{ bundle.version }}
+        </p>
+        <DiagnosisTaskSubmit
+          v-if="bundle.tasksEnabled && !bundle.traceMissing && canSubmit"
+          :selection="{ mode: 'trace', trace: { traceId: bundle.traceId, context: bundle.context } }"
+        />
+        <div v-if="bundle.traceMissing" class="dx-notice">{{ t('No matching Trace was returned for this window and stage.') }}</div>
         <template v-else>
+          <section class="dx-sec">
+            <h6>{{ t('Observed operations') }}</h6>
+            <p class="dx-note">{{ t('Endpoints are not verified business names. Findings apply only to this Trace, not to other users or requests.') }}</p>
+            <div v-for="op in bundle.operations" :key="op.spanRef" class="dx-row">
+              <span class="mono">{{ op.service }} · {{ op.endpoint }}</span>
+              <span class="dx-num">{{ op.durationMs }} ms</span>
+              <span v-if="op.isError" class="dx-badge warn">{{ t('Error') }}</span>
+              <span class="mono dim">{{ op.spanRef }}</span>
+            </div>
+          </section>
           <div class="dx-kpis">
             <div><div class="dx-kpi-label">{{ t('entry spans') }}</div><div class="dx-kpi-val">{{ count(bundle.summary.entryCount) }}</div></div>
             <div><div class="dx-kpi-label">{{ t('database spans') }}</div><div class="dx-kpi-val">{{ count(bundle.summary.databaseCount) }}</div></div>

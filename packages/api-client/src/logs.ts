@@ -29,6 +29,7 @@ export interface LogKeyValue {
 }
 
 export interface LogRow {
+  diagnosisRef?: string;
   serviceName: string | null;
   serviceId: string | null;
   serviceInstanceName: string | null;

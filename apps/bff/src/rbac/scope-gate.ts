@@ -176,6 +176,9 @@ export function scopeGate(
     const session = req.session;
     if (!session) return void reply.code(401).send({ error: 'unauthenticated' });
     const cfg = config.current;
+    if (rule.requirePlain && !sessionHasVerb(cfg, session, rule.requirePlain)) {
+      return deny(reply, [rule.requirePlain], 'not_attributable_to_a_service');
+    }
 
     const draft = rule.preview ? fieldValue(req, rule.preview) : undefined;
     // Anything but an empty string counts: a parser may coerce other shapes.

@@ -88,6 +88,9 @@ export function useSidebarMenu() {
       kind: 'operate',
       kicker: t('Operate'),
       links: [
+        { icon: 'set', label: t('Log rules'), to: '/operate/log-rules', verb: 'log-rule:read' },
+        { icon: 'trace', label: t('Log incidents'), to: '/operate/log-incidents', verb: 'incident:read' },
+        { icon: 'trace', label: t('Diagnosis tasks'), to: '/operate/diagnosis-tasks', verb: 'diagnosis-task:read' },
         { icon: 'alert', label: t('Alerting rules'), to: '/operate/alerting-rules', verb: 'alarm-rule:read' },
         {
           icon: 'set',
@@ -120,7 +123,6 @@ export function useSidebarMenu() {
         { icon: 'metric', label: t('Metrics inspect'), to: '/operate/inspect', verb: 'inspect:read' },
         { icon: 'trace', label: t('Trace inspect'), to: '/operate/trace-inspect', verb: 'inspect:read' },
         { icon: 'log', label: t('Log inspect'), to: '/operate/log-inspect', verb: 'inspect:read' },
-        { icon: 'log', label: t('Log search'), to: '/logs', verb: 'logs:read' },
       ],
     },
     {
@@ -145,6 +147,8 @@ export function useSidebarMenu() {
         { icon: 'db', label: t('Log sources'), to: '/admin/log-sources', verb: 'log-source:read' },
         { icon: 'user', label: t('Users'), to: '/admin/users', verb: 'user:read' },
         { icon: 'set', label: t('Auth status'), to: '/admin/auth-status', verb: 'auth:read' },
+        { icon: 'set', label: t('Collection'), to: '/admin/collection', verb: 'collection:read' },
+        { icon: 'set', label: t('Diagnosis audit'), to: '/admin/diagnosis-audit', verb: 'diagnosis-audit:read' },
         { icon: 'set', label: t('Roles & permissions'), to: '/admin/roles', verb: 'role:read' },
         { icon: 'set', label: t('Login audit'), to: '/admin/audit', verb: 'audit:read' },
       ],

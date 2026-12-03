@@ -22,13 +22,17 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
 import { i18n } from '@/i18n';
 import TraceDiagnosisPopout from './TraceDiagnosisPopout.vue';
 
 const { trace } = vi.hoisted(() => ({ trace: vi.fn() }));
 vi.mock('@/api/client', () => ({ bffClient: { diagnosis: { trace } } }));
 
+const CONTEXT = { stage: 'default', window: null } as const;
+
 const BUNDLE = {
+  context: CONTEXT, version: 'native-rules/v1', operations: [],
   traceId: 't1',
   traceMissing: false,
   summary: {
@@ -62,9 +66,9 @@ const BUNDLE = {
 
 function open(traceId: string | null = 't1') {
   return mount(TraceDiagnosisPopout, {
-    props: { open: true, traceId },
+    props: { open: true, traceId, context: CONTEXT },
     attachTo: document.body,
-    global: { plugins: [i18n], stubs: { teleport: true } },
+    global: { plugins: [i18n, createPinia()], stubs: { teleport: true } },
   });
 }
 
@@ -77,7 +81,7 @@ describe('TraceDiagnosisPopout', () => {
     trace.mockResolvedValue(BUNDLE);
     const w = open();
     await flushPromises();
-    expect(trace).toHaveBeenCalledWith('t1');
+    expect(trace).toHaveBeenCalledWith('t1', CONTEXT, expect.any(AbortSignal));
     expect(w.findAll('.dx-kpi-val').map((n) => n.text())).toEqual(['2', '3', '1', '1', '1']);
     expect(w.text()).toContain('R-DB-SLOW');
     expect(w.text()).toContain('SELECT 1 FROM pg_sleep(?)');
@@ -90,7 +94,7 @@ describe('TraceDiagnosisPopout', () => {
     trace.mockResolvedValue({ ...BUNDLE, traceMissing: true, summary: { ...BUNDLE.summary } });
     const w = open();
     await flushPromises();
-    expect(w.find('.dx-notice').text()).toContain('no record of this trace');
+    expect(w.find('.dx-notice').text()).toContain('No matching Trace was returned');
     expect(w.find('.dx-kpis').exists()).toBe(false);
     w.unmount();
   });
@@ -110,9 +114,9 @@ describe('TraceDiagnosisPopout', () => {
 
   it('reads nothing until it opens', async () => {
     const w = mount(TraceDiagnosisPopout, {
-      props: { open: false, traceId: 't1' },
+      props: { open: false, traceId: 't1', context: CONTEXT },
       attachTo: document.body,
-      global: { plugins: [i18n], stubs: { teleport: true } },
+      global: { plugins: [i18n, createPinia()], stubs: { teleport: true } },
     });
     await flushPromises();
     expect(trace).not.toHaveBeenCalled();

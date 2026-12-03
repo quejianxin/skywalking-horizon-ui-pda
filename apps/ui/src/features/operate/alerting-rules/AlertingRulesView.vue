@@ -14,27 +14,6 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-<!--
-  Operate › Alerting Rules. Read-only catalog of every alarm rule
-  loaded into the OAP cluster, with per-rule body + per-OAP-node
-  load state.
-
-  Layout:
-   ┌── filter ─────────────────────────────────────────────────┐
-   │ search: [_______________]                                  │
-   ├── list ─────────────────┬── detail ──────────────────────┤
-   │ service_resp_time_rule  │ rule body (period, silence,    │
-   │   bundled · loaded 3/3  │   recovery, hooks, metrics)     │
-   │ jvm_old_gen_rule        │ trigger expression              │
-   │   bundled · loaded 3/3  │ running entities, each tagged   │
-   │ …                       │   with the OAP node watching it │
-   │                         │ per-OAP-node load state         │
-   └─────────────────────────┴────────────────────────────────┘
-
-  Read-only by design — alarm-rule edits go through the YAML file +
-  OAP restart (or watcher reload). No buttons to add / change / delete
-  rules here.
--->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -49,10 +28,14 @@ import {
 import Modal from '@/components/primitives/Modal.vue';
 import Sparkline from '@/components/charts/Sparkline.vue';
 import { useOapInfo } from '@/shell/useOapInfo';
+import { useAuthStore } from '@/state/auth';
+import NativeAlarmDraftDialog from './NativeAlarmDraftDialog.vue';
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
+const showNativeDraft = ref(false);
 /* OAP timezone offset (minutes east of UTC) — used to re-anchor the
  * server-local window/bucket times to a real instant before display. */
 const { timezone } = useOapInfo();
@@ -76,6 +59,7 @@ const selectedId = computed<string>({
 });
 
 const rules = computed<AlertingRuleSummary[]>(() => listQuery.data.value?.rules ?? []);
+const ruleIds = computed(() => rules.value.map(({ ruleId }) => ruleId));
 const filteredRules = computed<AlertingRuleSummary[]>(() => {
   const q = search.value.trim().toLowerCase();
   if (!q) return rules.value;
@@ -249,6 +233,13 @@ function sparkValues(series: AlarmMqeSnapshotSeries): Array<number | null> {
         >{{ listQuery.isFetching.value ? t('refreshing…') : t('refresh') }}</button>
       </div>
     </header>
+    <div class="ar__head-actions">
+      <button type="button" class="sw-btn" :disabled="!listQuery.data.value?.reachable" @click="showNativeDraft = true">
+        {{ t('New native alert rule draft') }}
+      </button>
+      <RouterLink v-if="auth.hasVerb('log-rule:read')" class="sw-btn" :to="{ name: 'log-rules' }">{{ t('Log rules') }}</RouterLink>
+    </div>
+    <NativeAlarmDraftDialog v-if="showNativeDraft" :rule-ids="ruleIds" @close="showNativeDraft = false" />
 
     <div v-if="listQuery.isPending.value" class="ar__empty">{{ t('loading…') }}</div>
 

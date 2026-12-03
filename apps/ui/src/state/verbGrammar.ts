@@ -23,7 +23,7 @@
  * other; `verbGrammar.test.ts` fails if the lists here drift from the BFF's.
  */
 
-import { WILDCARD_EXEMPT_VERBS } from './wildcardExempt';
+import { EXPLICIT_DIAGNOSIS_VERBS, WILDCARD_EXEMPT_VERBS } from './wildcardExempt';
 
 /**
  * Does one PLAIN grant cover `required`? A layer-limited grant never answers a
@@ -32,7 +32,9 @@ import { WILDCARD_EXEMPT_VERBS } from './wildcardExempt';
  */
 export function matchOne(grant: string, required: string): boolean {
   if (grant.includes('@')) return false;
-  if (grant === '*' || grant === 'admin' || grant === required) return true;
+  if (grant === required) return true;
+  if (EXPLICIT_DIAGNOSIS_VERBS.has(required)) return false;
+  if (grant === '*' || grant === 'admin') return true;
   // After the exact / `*` / `admin` grants and BEFORE both wildcard branches,
   // so `*:read` and `audit:*` are equally denied.
   if (WILDCARD_EXEMPT_VERBS.has(required)) return false;

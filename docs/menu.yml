@@ -73,6 +73,8 @@ catalog:
         path: "/operate/logs"
       - name: "Log Search"
         path: "/operate/log-search"
+      - name: "日志规则与事件"
+        path: "/operate/log-rules"
       - name: "Browser Logs & Source Maps"
         path: "/operate/browser-source-maps"
       - name: "Alarms"

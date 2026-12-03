@@ -21,6 +21,7 @@ import chokidar from 'chokidar';
 import YAML from 'yaml';
 import { ZodError } from 'zod';
 import { configSchema, type HorizonConfig } from './schema.js';
+import { hasPersonalFactoryAdmin, withPersonalFactoryAdmin } from './personal-factory-admin.js';
 import { logger } from '../logger.js';
 
 export interface ConfigSource {
@@ -311,26 +312,32 @@ export function validateBootstrap(cfg: HorizonConfig): HorizonConfig {
   return cfg;
 }
 
-/**
- * @param allowMissing at BOOT a missing file means "run on defaults" — the
- *   bootstrap validation that follows rejects it on first start anyway. On a
- *   RELOAD it must NOT: defaults are a valid config, so accepting them would
- *   silently swap every configured user, OAP URL, role and key for a default,
- *   which is the one outcome the reload path promises never to produce.
- */
-function parseFile(absPath: string, allowMissing: boolean): HorizonConfig {
-  let raw = '';
+const AUTH_ENV_KEYS = ['HORIZON_AUTH_LOCAL_USERS', 'HORIZON_AUTH_LDAP', 'HORIZON_AUTH_SSO',
+  'HORIZON_AUTH_TOKENS_FILE', 'HORIZON_AUTH_BREAK_GLASS'] as const;
+
+function hasExplicitAuthInput(input: unknown): boolean {
+  const declared = input as { auth?: { local?: { users?: unknown } } };
+  if (declared.auth?.local?.users !== undefined) return true;
+  if (process.env.HORIZON_AUTH_BACKEND === 'ldap') return true;
+  return AUTH_ENV_KEYS.some((key) => process.env[key] !== undefined && process.env[key] !== '');
+}
+
+function parseRuntimeConfig(value: unknown, allowPersonal: boolean): HorizonConfig {
+  const input = stripNullish(value);
+  const cfg = configSchema.parse(input);
+  return allowPersonal && !hasExplicitAuthInput(input) ? withPersonalFactoryAdmin(cfg) : cfg;
+}
+
+/** 启动可读取缺省设置；热重载时丢失文件不能冲掉当前配置。 */
+function parseFile(absPath: string, allowMissing: boolean, allowPersonal = allowMissing): HorizonConfig {
+  let raw: string;
   try {
     raw = readFileSync(absPath, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && allowMissing) {
-      return configSchema.parse({});
-    }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && allowMissing) return parseRuntimeConfig({}, allowPersonal);
     throw err;
   }
-  const interpolated = interpolateEnv(raw);
-  const parsed = YAML.parse(interpolated) ?? {};
-  return configSchema.parse(stripNullish(parsed));
+  return parseRuntimeConfig(YAML.parse(interpolateEnv(raw)) ?? {}, allowPersonal);
 }
 
 export interface LoadConfigOptions {
@@ -365,10 +372,12 @@ export function loadConfig(configPath: string, opts: LoadConfigOptions = {}): Co
       ? { stabilityThreshold: opts.awaitWriteFinishMs, pollInterval: 20 }
       : true,
   });
-  watcher.on('change', () => {
+  // 文件从缺失转为创建时 chokidar 报 `add`；首次写入名单也必须生效。
+  const reload = () => {
     let next: HorizonConfig;
     try {
-      next = parseFile(absPath, false);
+      // 热重载可保留出厂入口，不能在替换或停用之后重新启用弱口令。
+      next = parseFile(absPath, false, hasPersonalFactoryAdmin(current));
       validateBootstrap(next);
     } catch (err) {
       // A malformed reload must not kill the watcher — the previous valid
@@ -403,7 +412,9 @@ export function loadConfig(configPath: string, opts: LoadConfigOptions = {}): Co
         logger.error({ err }, 'config onChange listener failed — new config is active regardless');
       }
     }
-  });
+  };
+  watcher.on('change', reload);
+  watcher.on('add', reload);
 
   return {
     get current() {

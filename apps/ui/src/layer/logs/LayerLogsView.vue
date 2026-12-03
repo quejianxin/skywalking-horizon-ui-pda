@@ -51,6 +51,7 @@ import { useLogTagConditions } from '@/layer/logs/useLogTagConditions';
 import DensityHistogram from '@/layer/_shared/DensityHistogram.vue';
 import EndpointCombo from '@/layer/_shared/EndpointCombo.vue';
 import LogStreamPanel from '@/render/widgets/LogStreamPanel.vue';
+import LogDiagnosisActions from './LogDiagnosisActions.vue';
 import LogDetailPopout from '@/render/widgets/LogDetailPopout.vue';
 import LogOpenModeToggle from '@/render/widgets/LogOpenModeToggle.vue';
 import TagInput from '@/components/primitives/TagInput.vue';
@@ -663,7 +664,11 @@ watch(
           :rows="filteredLogs"
           @open="openPopout($event.row)"
           @jump-trace="jumpToTrace($event.traceId, $event.ts)"
-        />
+        >
+          <template v-if="!embedded && !replay" #actions="{ row }">
+            <LogDiagnosisActions :reference="row.diagnosisRef" :trace-id="row.traceId" />
+          </template>
+        </LogStreamPanel>
         <div class="lg-pager">
           <span class="hint">
             <template v-if="replay">{{ t('showing {shown} captured', { shown: filteredLogs.length }) }}</template>
@@ -687,7 +692,11 @@ watch(
       :row="popoutRow"
       @close="popoutRow = null"
       @jump-trace="jumpToTrace($event.traceId, $event.ts)"
-    />
+    >
+      <template v-if="!embedded && !replay" #actions="{ row }">
+        <LogDiagnosisActions :reference="row.diagnosisRef" :trace-id="row.traceId" />
+      </template>
+    </LogDetailPopout>
   </div>
 </template>
 

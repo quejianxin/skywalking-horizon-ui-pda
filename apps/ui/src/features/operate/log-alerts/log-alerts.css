@@ -1,0 +1,60 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+.log-alerts {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  align-content: start;
+}
+.log-alerts :is(h1, h2, h3, p, dl) { margin: 0; }
+.log-alerts h2 { font-size: var(--sw-fs-lg); }
+.log-alerts h3 { font-size: var(--sw-fs-base); }
+.log-alerts .la-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.log-alerts .la-between { justify-content: space-between; }
+.log-alerts .la-panel { padding: 12px; }
+.log-alerts .la-table { overflow-x: auto; }
+.log-alerts .la-table :is(td, dd, code) { overflow-wrap: anywhere; }
+.log-alerts .la-error { color: var(--sw-err); }
+.log-alerts .la-muted { color: var(--sw-fg-2); }
+.log-alerts .la-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  column-gap: 12px;
+  row-gap: 8px;
+  overflow-wrap: anywhere;
+}
+.log-alerts .la-details dt { color: var(--sw-fg-2); font-size: var(--sw-fs-sm); }
+.log-alerts .la-details dd { margin: 2px 0 0; white-space: pre-wrap; }
+.log-alerts .la-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.log-alerts fieldset.la-fields { margin: 0; min-width: 0; border: 0; padding: 0; }
+.log-alerts .la-fields label, .log-alerts .la-field { display: grid; gap: 4px; min-width: 0; }
+.log-alerts .la-fields .la-wide { grid-column: 1 / -1; }
+.log-alerts .la-fields label.la-row { display: flex; }
+.log-alerts textarea { resize: vertical; }
+.log-alerts a { color: var(--sw-accent); }
+.log-alerts [aria-current='page'] { font-weight: var(--sw-fw-semibold); }

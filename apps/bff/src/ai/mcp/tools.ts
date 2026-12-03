@@ -38,6 +38,7 @@ import { rcaTools } from '../lib/tools/rca/tools.js';
 import { createCaptureContext, type CaptureDeps, type CaptureStep } from './capture.js';
 import { emitsCard } from '../lib/graphic-card.js';
 import { buildRequestAccess } from '../../rbac/request-access.js';
+import { isExternalLogTool } from '../lib/tools/external-logs/tools.js';
 
 export interface McpToolDef {
   name: string;
@@ -116,6 +117,10 @@ const TOOL_TITLES: Record<string, string> = {
   list_zipkin_services: 'List Zipkin services',
   show_zipkin_traces: 'Read Zipkin traces',
   show_logs: 'Read logs',
+  discover_es_sources: 'Discover Elasticsearch log sources',
+  search_external_logs: 'Search external logs',
+  aggregate_external_logs: 'Count external logs over time',
+  compare_log_windows: 'Compare counts across two external log windows',
   show_browser_logs: 'Read browser errors',
   propose_profiling: 'Propose a profiling task (starts nothing)',
   analyze_profiling: 'Analyze a completed profiling task',
@@ -179,7 +184,7 @@ const TIMELESS = new Set([
 let defsCache: McpToolDef[] | null = null;
 
 function withWindow(name: string, schema: Record<string, unknown>): Record<string, unknown> {
-  if (TIMELESS.has(name)) return schema;
+  if (TIMELESS.has(name) || isExternalLogTool(name)) return schema;
   const props = (schema.properties as Record<string, unknown> | undefined) ?? {};
   return { ...schema, properties: { ...props, ...WINDOW_PROPS } };
 }
@@ -501,7 +506,8 @@ export async function callTool(
   args: Record<string, unknown>,
 ): Promise<McpToolResult> {
   const { windowMinutes, step, ...toolArgs } = args;
-  const requestAccess = deps.access ? await buildRequestAccess(deps.config.current, deps.subject, deps.access) : undefined;
+  const external = isExternalLogTool(name);
+  const requestAccess = !external && deps.access ? await buildRequestAccess(deps.config.current, deps.subject, deps.access) : undefined;
   const run = createCaptureContext({
     ...deps,
     requestAccess,
@@ -523,9 +529,11 @@ export async function callTool(
 
   let text: string;
   try {
-    const out = await tool.invoke(toolArgs);
+    const out = await tool.invoke(external ? args : toolArgs);
     text = typeof out === 'string' ? out : JSON.stringify(out);
   } catch (err) {
+    // 外部日志工具不回显输入、底层错误或 ES 响应正文。
+    if (external) return { ...dataResult(name, '{"status":"invalid-request"}'), isError: true };
     // The message is the tool's own (bad arguments, an OAP error already
     // wrapped by client/) — an agent can act on it, so it is not redacted the
     // way the chat route redacts provider internals.

@@ -49,6 +49,7 @@ import type {
   TraceQueryOrder,
   TraceQueryState,
 } from '@/api/client';
+import type { NativeTraceReadContext } from '@skywalking-horizon-ui/api-client';
 import Icon from '@/components/icons/Icon.vue';
 import TraceDiagnosisPopout from '@/layer/traces/TraceDiagnosisPopout.vue';
 import { useDiagnosisGate } from '@/layer/traces/useDiagnosisGate';
@@ -519,6 +520,7 @@ onMounted(() => {
 });
 
 const railOpen = ref<boolean>(true);
+const inlineReadContext = ref<NativeTraceReadContext | null>(null);
 
 function selectNative(row: TraceListRow): void {
   selectedRowKey.value = row.key;
@@ -527,6 +529,7 @@ function selectNative(row: TraceListRow): void {
   // The list emits a presentation row, which carries no spans. `queryTraces`
   // embeds them on the RESPONSE, so the row's key is what finds them.
   embeddedSpans.value = (native.value?.traces ?? []).find((t) => t.key === row.key)?.spans ?? null;
+  inlineReadContext.value = native.value?.readContext ?? null;
 }
 function closeDetail(): void {
   selectedTraceId.value = null;
@@ -538,14 +541,16 @@ function changeSelectedTraceId(id: string): void {
   embeddedSpans.value = null;
 }
 
-// 诊断入口挂在行内 Trace 详情上；开关见 useDiagnosisGate（探测同时承担授权）。
-const { enabled: diagnosisEnabled, open: diagnosisOpen } = useDiagnosisGate(selectedTraceId);
-
 const traceIdRef = computed(() => selectedTraceId.value);
 const { nativeDetail, isFetching: detailFetching } = useTraceDetail(traceIdRef, sourceRef, undefined, replay);
 // Spans fed to the shared detail card: list-embedded (`queryTraces`)
 // when present, else the on-demand `queryTrace` fetch.
 const detailSpans = computed<NativeSpan[]>(() => embeddedSpans.value ?? nativeDetail.value?.spans ?? []);
+const diagnosisContext = computed(() => {
+  if (replay.value || !detailSpans.value.some((span) => span.traceId === selectedTraceId.value)) return null;
+  return embeddedSpans.value ? inlineReadContext.value : nativeDetail.value?.readContext ?? null;
+});
+const { enabled: diagnosisEnabled, open: diagnosisOpen } = useDiagnosisGate(selectedTraceId, diagnosisContext);
 // A frozen block fires no detail query, so a row the capture couldn't hydrate
 // (per-trace soft-fail) — or a trace id it never hydrated — would otherwise show
 // an empty waterfall that reads like "this trace has no spans".
@@ -847,7 +852,7 @@ useEscapeToClose(() => selectedTraceId.value !== null, closeDetail);
         </template>
       </TraceDetailCard>
     </section>
-    <TraceDiagnosisPopout :open="diagnosisOpen" :trace-id="selectedTraceId" @close="diagnosisOpen = false" />
+    <TraceDiagnosisPopout :open="diagnosisOpen" :trace-id="selectedTraceId" :context="diagnosisContext" @close="diagnosisOpen = false" />
   </div>
 </template>
 

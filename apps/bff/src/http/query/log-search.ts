@@ -22,53 +22,49 @@
  *   POST /api/logs/search      — SLS 子集语法检索一个数据源
  *   POST /api/logs/trace-link  — 同上，并把日志自带的 traceId 串到 OAP Span
  *
- * 三个接口都需要全局 `logs:read`；串联还需要全局 `traces:read`。
+ * Elasticsearch 只接收全局 `logs:read` 和明确的 `external-logs:read`；串联还需要全局 `traces:read`。
  * 数据源列表只给检索必需的三个字段：持有 `logs:read` 不等于能看数据源地址与
  * 字段映射，那是 `log-source:read` 管理面的内容。
  * 每次查询记一条 info 日志：用户、数据源、耗时、命中数——不记查询语句本身。
  */
 
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { FetchLike } from '@skywalking-horizon-ui/api-client';
 import { buildOapOpts } from '../../client/graphql.js';
 import { clientGone } from '../client-gone.js';
 import { logger } from '../../logger.js';
-import { LogQuerySyntaxError, LIMITS } from '../../logs/query.js';
+import { LogQuerySyntaxError } from '../../logs/query.js';
 import {
   LogSourceNotFoundError,
   LogSourceConfigurationError,
   type LogSourceStore,
 } from '../../logs/sources.js';
-import type { LogSearchRequest, LogSearchSourceList, LogSourceRecord } from '../../logs/types.js';
-import { LogSearchPageError, LogSearchRangeError, runLogSearch } from '../../logic/log-search/search.js';
+import type { LogSearchRequest, LogSearchResponse, LogSearchSourceList, LogSourceRecord } from '../../logs/types.js';
+import { LogSearchPageError, LogSearchRangeError } from '../../logic/log-search/search.js';
+import { LogCursorError, LogSearchPagination } from '../../logic/log-search/pagination.js';
 import { runTraceLink } from '../../logic/log-search/trace-link.js';
 import { fetchLogLinkSpans } from '../../client/log-link-trace.js';
 import { isLinkableTraceId, MAX_LOG_PAGE_SIZE } from '../../logs/types.js';
 import { sessionHasVerb } from '../../rbac/policy.js';
+import { resolveVerbsForRoles } from '../../rbac/verbs.js';
 import type { AuthDeps } from '../../user/middleware.js';
 import { requireAuth } from '../../user/middleware.js';
+import type { DiagnosisLogReferences } from '../../logic/diagnosis/log-references.js';
 
-const searchBody = z
-  .object({
-    sourceId: z.string().uuid(),
-    query: z.string().max(LIMITS.queryChars).optional(),
-    startMs: z.number().int().nonnegative().optional(),
-    endMs: z.number().int().nonnegative().optional(),
-    windowMinutes: z.number().int().min(1).max(10_080).optional(),
-    page: z.number().int().min(1).optional(),
-    pageSize: z.number().int().min(1).max(MAX_LOG_PAGE_SIZE).optional(),
-    sort: z.enum(['asc', 'desc']).optional(),
-  })
-  .strict();
+import { searchBody } from './log-search-schema.js';
+import { registerLogWorkbenchRoutes } from './log-workbench.js';
+import type { SavedLogViewStore } from '../../logic/log-search/views.js';
 
 const linkBody = z.object({
   rowTraceIds: z.array(z.string().refine(isLinkableTraceId).nullable()).max(MAX_LOG_PAGE_SIZE),
 }).strict();
 
 export interface LogSearchRouteDeps extends AuthDeps {
-  store: Pick<LogSourceStore, 'runtime' | 'list'>;
+  store: Pick<LogSourceStore, 'runtime' | 'list' | 'revisionOf'>;
   fetch?: FetchLike;
+  diagnosisLogRefs?: DiagnosisLogReferences;
+  views?: Pick<SavedLogViewStore, 'list' | 'create' | 'remove'>;
 }
 
 function badQuery(reply: FastifyReply, err: unknown): FastifyReply {
@@ -77,6 +73,11 @@ function badQuery(reply: FastifyReply, err: unknown): FastifyReply {
   }
   if (err instanceof LogSearchRangeError || err instanceof LogSearchPageError) {
     return reply.code(400).send({ code: 'BAD_LOG_QUERY', message: err.message });
+  }
+  if (err instanceof LogCursorError) {
+    return reply.code(err.expired ? 410 : 400).send({
+      code: err.expired ? 'LOG_CURSOR_EXPIRED' : 'BAD_LOG_CURSOR', message: err.message,
+    });
   }
   throw err;
 }
@@ -109,33 +110,63 @@ function resolveRequest(
   }
 }
 
-export function registerLogSearchRoutes(app: FastifyInstance, deps: LogSearchRouteDeps): void {
-  const auth = requireAuth(deps);
+function attachDiagnosisReferences(
+  result: LogSearchResponse, req: FastifyRequest, deps: LogSearchRouteDeps,
+): LogSearchResponse {
+  const { session } = req;
+  const { diagnosisLogRefs: references } = deps;
+  if (!references || !session || req.authKind !== 'session' || !result.reachable) return result;
+  if (!['logs:read', 'diagnosis-task:read', 'diagnosis-task:write']
+    .every((verb) => sessionHasVerb(deps.config.current, session, verb))) return result;
+  const logs = result.logs.map((row) => ({ ...row, diagnosisRef: references.issue(session, {
+    ...row, source: 'elasticsearch', stage: null, window: result.window,
+  }) }));
+  return { ...result, logs };
+}
 
-  app.get('/api/logs/sources', { preHandler: auth }, async (): Promise<LogSearchSourceList> => ({
+function cursorPrincipal(req: FastifyRequest, deps: LogSearchRouteDeps): string {
+  const session = req.session!; // 仅在双权限 preHandler 通过后读取。
+  const { roles, enabled } = deps.config.current.rbac;
+  const grants = resolveVerbsForRoles(roles, session.roles, enabled);
+  return JSON.stringify([req.authKind, session.sid, session.username, grants.sort(), session.verbCap?.slice().sort()]);
+}
+
+export function registerLogSearchRoutes(app: FastifyInstance, deps: LogSearchRouteDeps): void {
+  const pagination = new LogSearchPagination();
+  const auth = requireAuth(deps);
+  const preHandler = [auth, async (req: FastifyRequest, reply: FastifyReply) => {
+    for (const verb of ['logs:read', 'external-logs:read']) {
+      if (!req.session || !sessionHasVerb(deps.config.current, req.session, verb)) {
+        return void reply.code(403).send({ error: 'permission_denied', verb, reason: 'not_attributable_to_a_service' });
+      }
+    }
+  }];
+  registerLogWorkbenchRoutes(app, deps, preHandler);
+
+  app.get('/api/logs/sources', { preHandler }, async (): Promise<LogSearchSourceList> => ({
     sources: deps.store.list().map((source) => ({ id: source.id, name: source.name, index: source.index })),
   }));
 
-  app.post('/api/logs/search', { preHandler: auth }, async (req, reply) => {
+  app.post('/api/logs/search', { preHandler }, async (req, reply) => {
     const resolved = resolveRequest(req.body, deps.store, reply);
     if (!resolved) return reply;
     const signal = clientGone(reply);
     try {
-      const result = await runLogSearch(resolved.record, resolved.request, {
-        fetch: deps.fetch,
-        signal,
-      });
+      const result = await pagination.read(resolved.record, resolved.request, {
+        principal: cursorPrincipal(req, deps),
+        sourceRevision: deps.store.revisionOf(resolved.record.id),
+      }, { fetch: deps.fetch, signal });
       logger.info(
         `日志检索 user=${req.session?.username ?? '-'} source=${resolved.record.id} `
         + `rows=${result.logs.length} total=${result.total} tookMs=${result.tookMs} reachable=${result.reachable}`,
       );
-      return reply.send(result);
+      return reply.send(attachDiagnosisReferences(result, req, deps));
     } catch (err) {
       return badQuery(reply, err);
     }
   });
 
-  app.post('/api/logs/trace-link', { preHandler: auth }, async (req, reply) => {
+  app.post('/api/logs/trace-link', { preHandler }, async (req, reply) => {
     // 两个权限都必须是全局授权，不能用其中一个全局授权补齐另一个的 layer/group 限制。
     for (const verb of ['logs:read', 'traces:read'] as const) {
       if (!req.session || !sessionHasVerb(deps.config.current, req.session, verb)) {

@@ -25,7 +25,9 @@
  * content, not TS source; this module just loads and orders them.
  */
 
+import { INVESTIGATION_PLAYBOOK_IDS } from '@skywalking-horizon-ui/api-client';
 import { readResource } from '../../skills/loader.js';
+import { INVESTIGATION_PLAYBOOKS } from '../../../../logic/diagnosis/investigation-playbooks.js';
 
 export interface Playbook {
   id: string;
@@ -60,4 +62,7 @@ function loadPlaybook(id: string): Playbook {
   return { id: meta.id || id, title: meta.title ?? '', whenToUse: meta.whenToUse ?? '', body: m[2].trim() };
 }
 
-export const PLAYBOOKS: Playbook[] = PLAYBOOK_IDS.map(loadPlaybook);
+export const PLAYBOOKS: Playbook[] = [
+  ...PLAYBOOK_IDS.map(loadPlaybook),
+  ...INVESTIGATION_PLAYBOOK_IDS.map((id) => ({ id, ...INVESTIGATION_PLAYBOOKS[id] })),
+];

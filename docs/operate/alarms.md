@@ -20,7 +20,9 @@ Path: `/alarms`, and `/alarms/<id>` for a named alarm page. Viewing needs `alarm
 
 The Alarms page is the triage surface for everything OAP's alerting engine is firing right now, across every layer. It pulls the alarms OAP recorded over a recent window, groups the repeat firings of a rule on the same entity into a single incident, lays them out on a per-layer timeline, and shows the trigger expression and the captured metric snapshot for whichever alarm you select.
 
-Alarms are **read-only here by design**. OAP recovers an alarm automatically once the condition clears — there is no acknowledge, close, or silence action in the UI, and there is nothing to dismiss. A firing alarm stops firing when the underlying metric stops crossing the threshold; the page reflects that state, it does not drive it.
+原生 OAP 告警在此保持只读。OAP 根据原有规则恢复告警并负责原有通知；Horizon 不对这些告警执行确认、关闭、静默或重复通知。
+
+默认 **告警** 页也可展示 Elasticsearch 日志规则事件。查看此区需要显式 `incident:read`，而原生 OAP 区仍需 `alarms:read`。两种来源使用同一时间窗口，但分别读取和翻页；外部事件按首次开启时间筛选。自定义告警页仍只显示 OAP 告警。外部事件的确认、静默和现场保留见[日志规则与事件](log-rules.md)。
 
 ## The time window
 
@@ -93,7 +95,7 @@ Besides **Alarms**, a deployment can have named alarm pages — for example one 
 
 Path: `/operate/alerting-rules`. Verb: `alarm-rule:read`.
 
-The Alerting rules page is a **read-only** catalog of every alarm rule loaded into the OAP cluster. Rules themselves are authored in OAP's `alarm-settings.yml` and reloaded by OAP's watcher — there is no add, edit, or delete here.
+告警规则目录只读展示 OAP 已加载的原生规则。点击 **新增原生告警草稿**，填写规则 ID、MQE、评估窗口、静默时长和消息，预览并复制 YAML。把新规则合并到现有 `alarm-settings.yml` 的 `rules` 区块，不要用草稿替换整份配置。Horizon 不验证 MQE，也不会部署草稿。由 OAP 运维人员按部署方式更新配置后，刷新目录核对各节点的加载状态。若要直接在 Horizon 中发布基于 Elasticsearch 的预警，使用[日志规则](log-rules.md)。
 
 Each rule lists its expression, window settings (`period`, `silence`, `recovery-obs`, and any `additional` period), the metrics it references, hooks, tags, entity include/exclude filters, and a per-node load state (`loaded a/b`) — because in a cluster each OAP instance loads the rule independently, and a partial count flags a node that has not picked it up.
 

@@ -35,7 +35,7 @@ import { canonicalPin } from './useAlarmPins';
 const session = vi.hoisted(() => ({ limited: false, setup: true }));
 vi.mock('@/state/auth', () => ({
   useAuthStore: () => ({
-    hasVerb: (v: string) => (v === 'alarm-setup:read' ? session.setup : !session.limited),
+    hasVerb: (v: string) => (v === 'alarm-setup:read' ? session.setup : v !== 'incident:read' && !session.limited),
     hasVerbOnSomeLayer: () => true,
     layerLimited: () => session.limited,
     layersFor: () => (session.limited ? ['GENERAL'] : null),

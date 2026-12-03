@@ -54,7 +54,7 @@ function validateSettings(value: z.infer<typeof settingsFields>, ctx: z.Refineme
 }
 
 const settingsFileSchema = settingsFields
-  .extend({ version: z.literal(1).optional(), apiKey: apiKeyField })
+  .extend({ version: z.literal(1).optional(), revision: z.string().uuid().optional(), apiKey: apiKeyField })
   .strict()
   .superRefine(validateSettings);
 
@@ -138,6 +138,10 @@ export class AiSettingsStore {
     return { ...base, ...settings, outboundPolicy: this.outboundPolicy };
   }
 
+  savedRevision(): string | null {
+    return this.overrides?.revision ?? null;
+  }
+
   view(): AiSettingsView {
     const ai = this.effective();
     const approved = this.approvedOutbound();
@@ -174,12 +178,13 @@ export class AiSettingsStore {
     const sameTarget = previous?.provider === input.provider
       && previous.baseUrl === target.baseUrl && previous.region === target.region;
     // 比较解析后的目标，避免 AWS 区域回退值变动时复用旧密钥。
-    const apiKey = input.apiKey ?? (sameTarget ? previous.apiKey : '');
+    const apiKey = input.apiKey === undefined ? (sameTarget ? previous.apiKey : '') : (input.apiKey ?? '');
     if (!isApiKeyHeaderSafe(apiKey)) {
       throw new AiConfigError('apiKey', 'apiKey 必须是可用于 HTTP Authorization 请求头的密钥');
     }
     const next: SettingsFile = {
       version: 1,
+      revision: randomUUID(),
       enabled: input.enabled,
       provider: input.provider,
       model: input.model,

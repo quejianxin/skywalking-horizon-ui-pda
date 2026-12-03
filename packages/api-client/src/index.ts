@@ -16,6 +16,13 @@
  */
 
 export * from './types.js';
+export type * from './diagnosis-task.js';
+export type * from './log-rules.js';
+export type * from './es-log-workbench.js';
+export type * from './incident-capture.js';
+export { INVESTIGATION_PLAYBOOK_IDS } from './log-investigation.js';
+export type * from './log-investigation.js';
+export type * from './agent-delivery.js';
 export type {
   LayerSlots,
   LayerCaps,
@@ -145,6 +152,7 @@ export type {
   TraceListRow,
   NativeTraceListResponse,
   NativeTraceDetailResponse,
+  NativeTraceReadContext,
   TraceQueryOrder,
   TraceQueryState,
   ZipkinEndpoint,

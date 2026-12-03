@@ -36,3 +36,26 @@ export const WILDCARD_EXEMPT_VERBS: ReadonlySet<string> = new Set([
   'log-source:read',
   'log-source:write',
 ]);
+
+/** 新增治理能力只接受逐项授权，不随已有管理员角色或 OAuth 通配权限扩大。 */
+export const EXPLICIT_DIAGNOSIS_VERBS: ReadonlySet<string> = new Set([
+  'diagnosis-task:read',
+  'diagnosis-task:write',
+  'diagnosis-audit:read',
+  'collection:read',
+  'collection:write',
+  'agent-delivery:read',
+  'agent-delivery:write',
+  'external-logs:read',
+  'log-rule:read',
+  'log-rule:write',
+  'log-rule:publish',
+  'incident:read',
+  'incident:ack',
+  'diagnosis-policy:read',
+  'diagnosis-policy:write',
+  'diagnosis-policy:approve',
+  'diagnosis-policy:quota-all',
+  'diagnosis-tools:read',
+  'diagnosis-tools:run',
+]);

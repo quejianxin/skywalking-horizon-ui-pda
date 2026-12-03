@@ -115,6 +115,11 @@ export class SessionStore {
     this.sessions.delete(sid);
   }
 
+  /** 配置撤销某类登录入口后，已签发的相应会话不能继续续期。 */
+  destroyWhere(predicate: (session: Session) => boolean): void {
+    for (const [sid, session] of this.sessions) if (predicate(session)) this.sessions.delete(sid);
+  }
+
   size(): number {
     return this.sessions.size;
   }

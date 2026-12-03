@@ -40,6 +40,7 @@ export function useAlarmPage(pageId: Ref<string | undefined>) {
   const { t } = useI18n();
   const pages = useAlarmPages();
   const config = useQuery({
+    enabled: pages.enabled,
     queryKey: ['alarms/config'],
     queryFn: (): Promise<AlarmsConfig> => bff.alarms.config(),
     staleTime: Infinity,

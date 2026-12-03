@@ -35,6 +35,7 @@ import { visualizationTools } from './tools/visualization/tools.js';
 import { kubernetesTools } from './tools/kubernetes/tools.js';
 import { rcaTools } from './tools/rca/tools.js';
 import { triggerTools } from './tools/triggers/tools.js';
+import { externalLogTools } from './tools/external-logs/tools.js';
 
 export function buildTools(ctx: ToolContext): StructuredToolInterface[] {
   return [
@@ -44,6 +45,7 @@ export function buildTools(ctx: ToolContext): StructuredToolInterface[] {
     ...metricCatalogTools(ctx),
     ...kubernetesTools(ctx),
     ...visualizationTools(ctx),
+    ...externalLogTools(ctx),
     ...triggerTools(ctx),
   ];
 }

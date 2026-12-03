@@ -36,6 +36,7 @@ import { z } from 'zod';
 import { badRequest, unauthorized } from '../errors.js';
 import { resolveVerbsForRoles } from '../rbac/verbs.js';
 import { verifyLocalCredentials, type VerifiedUser } from '../user/local.js';
+import { isPersonalFactoryAccount, mayUseLocalAccount } from '../config/personal-factory-admin.js';
 import { auditReasonOf, granted, refused, type Verified } from '../user/outcome.js';
 import { verifyLdapCredentials } from '../user/ldap.js';
 import { verifyBreakGlass } from '../user/break-glass.js';
@@ -104,7 +105,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     let source_: SeenSource = cfg.auth.backend === 'ldap' ? 'ldap' : 'local';
 
     if (cfg.auth.backend === 'local') {
-      outcome = await verifyLocalCredentials(cfg, username, password);
+      const direct = { peer: req.raw.socket.remoteAddress ?? '', hostname: req.hostname, headers: req.headers };
+      outcome = mayUseLocalAccount(cfg, username, direct)
+        ? await verifyLocalCredentials(cfg, username, password) : refused('invalid_credentials');
+      // 校验期间入口被关闭或替换时，不能在返回后才签发会话。
+      if (outcome.ok && isPersonalFactoryAccount(cfg, username)
+          && !isPersonalFactoryAccount(source.current, username)) outcome = refused('invalid_credentials');
       source_ = 'local';
     } else if (cfg.auth.backend === 'ldap' && cfg.auth.ldap) {
       outcome = await verifyLdapCredentials(cfg.auth.ldap, username, password);

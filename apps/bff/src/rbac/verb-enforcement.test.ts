@@ -39,7 +39,7 @@ import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, relative } from 'node:path';
-import { RESERVED_VERBS, VERBS, hasVerb } from './verbs.js';
+import { EXPLICIT_DIAGNOSIS_VERBS, RESERVED_VERBS, VERBS, hasVerb } from './verbs.js';
 import { ROUTE_POLICY, type RoutePolicy } from './route-policy.js';
 import { configSchema } from '../config/schema.js';
 
@@ -296,9 +296,11 @@ describe('every other verb earns its place', () => {
     },
   );
 
-  it('the sentinel grants everything and is required by no route', () => {
+  it('普通权限可从管理员哨兵继承，诊断治理权限例外', () => {
     expect([...POLICY_VERBS]).not.toContain(GRANT_SENTINEL);
-    for (const verb of ALL_VERBS) expect(hasVerb([GRANT_SENTINEL], verb)).toBe(true);
+    for (const verb of ALL_VERBS) {
+      expect(hasVerb([GRANT_SENTINEL], verb), verb).toBe(!EXPLICIT_DIAGNOSIS_VERBS.has(verb));
+    }
   });
 });
 

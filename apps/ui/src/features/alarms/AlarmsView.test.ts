@@ -33,7 +33,7 @@ import AlarmsView from './AlarmsView.vue';
 
 // A plain alarms reader — the page as every deployment without layer grants sees it.
 vi.mock('@/state/auth', () => ({
-  useAuthStore: () => ({ hasVerb: () => true, hasVerbOnSomeLayer: () => true, layerLimited: () => false, layersFor: () => null }),
+  useAuthStore: () => ({ hasVerb: (verb: string) => verb !== 'incident:read', hasVerbOnSomeLayer: () => true, layerLimited: () => false, layersFor: () => null }),
 }));
 
 const LAYER = 'VIRTUAL_DATABASE';

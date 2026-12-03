@@ -67,7 +67,7 @@ import { overFetchSize, takeOverFetched } from '../../../../logic/paging/read-pa
 // because their trace core (detectTraceQueryApi / TraceListBody / fetchZipkinList)
 // is entangled there; a move to logic/oap would relocate that whole core.
 import { fetchNativeList, fetchNativeTraceSpans } from '../../../../http/query/trace.js';
-import { fetchLogs } from '../../../../http/query/log.js';
+import { fetchLogs } from '../../../../logic/log-search/oap.js';
 import { fetchBrowserErrors } from '../../../../http/query/browser-errors.js';
 import { getServerOffsetMinutes, fmtSecond } from '../../../../util/window.js';
 import { toolPrompt } from '../../skills/loader.js';

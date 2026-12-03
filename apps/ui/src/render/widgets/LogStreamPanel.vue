@@ -29,7 +29,7 @@
   shared LogDetailPopout).
 
   Props:
-    rows         — LogRow[] to render.
+    rows         — OAP 或索引日志行。
     selectedKey  — `logRowKey(...)` of the row the host has popped out
                    (null when none); highlighted in the stream.
     traceLinks   — false drops the trace-id chip, for a stream that is
@@ -41,28 +41,27 @@
     jump-trace   — { traceId, ts } from the trace-id chip, which stops
                    propagation so the jump does not also toggle the row.
 -->
-<script setup lang="ts">
+<script setup lang="ts" generic="TRow extends LogDisplayRow">
 import { computed, reactive, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { LogRow } from '@/api/client';
 import { parseServiceName } from '@/utils/serviceName';
 import { logRowKey } from '@/utils/logRow';
-import { detectFormat, prettyContent, previewContent, type LogFormat } from './logContent';
+import { detectFormat, logFields, prettyContent, previewContent, type LogDisplayRow, type LogFormat } from './logContent';
 import { useLogOpenMode } from './useLogOpenMode';
 
 const { t } = useI18n({ useScope: 'global' });
 
 const props = withDefaults(
   defineProps<{
-    rows: LogRow[];
+    rows: TRow[];
     selectedKey?: string | null;
     traceLinks?: boolean;
   }>(),
   { selectedKey: null, traceLinks: true },
 );
 const emit = defineEmits<{
-  (e: 'open', payload: { row: LogRow; key: string }): void;
-  (e: 'jump-trace', payload: { traceId: string; ts: number }): void;
+  (e: 'open', payload: { row: TRow; key: string }): void;
+  (e: 'jump-trace', payload: { traceId: string; ts: TRow['timestamp'] }): void;
 }>();
 
 const mode = useLogOpenMode();
@@ -76,9 +75,9 @@ const LEVEL_COLOR: Record<Level, string> = {
   other: 'var(--sw-fg-3)',
 };
 
-function levelOf(r: LogRow): Level {
-  const tag = (r.tags ?? []).find((t) => t.key.toLowerCase() === 'level');
-  const raw = (tag?.value ?? '').toLowerCase();
+function levelOf(r: LogDisplayRow): Level {
+  const level = 'key' in r ? r.level : r.tags.find((tag) => tag.key.toLowerCase() === 'level')?.value;
+  const raw = (level ?? '').toLowerCase();
   if (raw.includes('error') || raw === 'err' || raw === 'fatal') return 'error';
   if (raw.includes('warn')) return 'warn';
   if (raw.includes('info')) return 'info';
@@ -98,9 +97,10 @@ function fmtDate(ts: number): string {
 }
 
 interface StreamItem {
-  row: LogRow;
+  row: TRow;
   key: string;
   level: Level;
+  service: { group: string | null; base: string } | null;
   fmt: LogFormat;
   text: string;
 }
@@ -109,15 +109,15 @@ interface StreamItem {
 const items = computed<StreamItem[]>(() =>
   props.rows.map((row, idx) => ({
     row,
-    key: logRowKey(row, idx),
+    key: 'key' in row ? row.key : logRowKey(row, idx),
     level: levelOf(row),
+    service: row.serviceName ? ('key' in row ? { group: null, base: row.serviceName } : parseServiceName(row.serviceName)) : null,
     fmt: detectFormat(row),
     text: previewContent(row),
   })),
 );
 
-// A key carries the row's position, so a new result closes every row rather
-// than leaving one open on whatever log now sits at that index.
+// 查询结果更换时展开状态不保留，避免把详情误读成新查询的数据。
 const expanded = reactive(new Set<string>());
 watch(() => props.rows, () => expanded.clear());
 watch(mode, () => expanded.clear());
@@ -136,6 +136,10 @@ function selectsInside(row: EventTarget | null): boolean {
 function onClick(e: MouseEvent, it: StreamItem): void {
   // Selecting text to copy it ends in a click; that must not act on the row.
   if (selectsInside(e.currentTarget)) return;
+  openRow(it);
+}
+
+function openRow(it: StreamItem): void {
   if (mode.value === 'popout') emit('open', { row: it.row, key: it.key });
   else if (expanded.has(it.key)) expanded.delete(it.key);
   else expanded.add(it.key);
@@ -148,28 +152,31 @@ function onClick(e: MouseEvent, it: StreamItem): void {
       <div
         class="lg-row"
         :class="[`lv-${it.level}`, { on: selectedKey != null && selectedKey === it.key, 'is-open': expanded.has(it.key) }]"
+        role="button"
+        tabindex="0"
         :aria-expanded="mode === 'inline' ? expanded.has(it.key) : undefined"
         @click="onClick($event, it)"
+        @keydown.enter.self="openRow(it)"
+        @keydown.space.self.prevent="openRow(it)"
       >
-        <span class="lg-time mono">{{ fmtTime(it.row.timestamp) }}</span>
-        <span class="lg-date mono dim">{{ fmtDate(it.row.timestamp) }}</span>
-        <span class="lg-lvl" :style="{ color: LEVEL_COLOR[it.level] }">{{ it.level }}</span>
+        <span class="lg-time mono">{{ it.row.timestamp === null ? '—' : fmtTime(it.row.timestamp) }}</span>
+        <span class="lg-date mono dim">{{ it.row.timestamp === null ? '' : fmtDate(it.row.timestamp) }}</span>
+        <span class="lg-lvl" :style="{ color: LEVEL_COLOR[it.level] }">{{ ('key' in it.row ? it.row.level : it.level) ?? '—' }}</span>
         <span class="lg-svc mono dim" :title="it.row.serviceName ?? undefined">
-          <span
-            v-if="it.row.serviceName && parseServiceName(it.row.serviceName).group"
-            class="lg-svc-group"
-          >{{ parseServiceName(it.row.serviceName).group }}</span>
-          {{ it.row.serviceName ? parseServiceName(it.row.serviceName).base : '—' }}
+          <span v-if="it.service?.group" class="lg-svc-group">{{ it.service.group }}</span>
+          {{ it.service?.base ?? '—' }}
         </span>
-        <span
+        <button
           v-if="traceLinks && it.row.traceId"
           class="lg-trace mono"
+          type="button"
+          :title="it.row.traceId"
           @click.stop="emit('jump-trace', { traceId: it.row.traceId, ts: it.row.timestamp })"
-        >{{ t('↗ trace') }}</span>
+        >{{ t('↗ trace') }}</button>
         <span v-else class="lg-trace-spacer" aria-hidden="true"></span>
         <span class="lg-content mono">
           <span class="lg-fmt-chip" :class="`fmt-${it.fmt}`">{{ it.fmt.toUpperCase() }}</span>
-          <span class="lg-content-body">{{ it.text }}</span>
+          <span class="lg-content-body">{{ 'key' in it.row && !it.row.content ? t('(no message field)') : it.text }}</span>
         </span>
       </div>
       <div v-if="expanded.has(it.key)" class="lg-expand" :class="`lv-${it.level}`" @click="onClick($event, it)">
@@ -180,9 +187,10 @@ function onClick(e: MouseEvent, it: StreamItem): void {
           <span v-if="it.row.traceId" class="lg-meta-item">{{ t('Trace ID') }} <span class="lg-meta-val">{{ it.row.traceId }}</span></span>
           <button type="button" class="lg-popout" @click.stop="emit('open', { row: it.row, key: it.key })">{{ t('Pop out') }} ⤢</button>
         </div>
-        <div v-if="it.row.tags.length > 0" class="lg-expand-tags">
-          <span v-for="tg in it.row.tags" :key="`${tg.key}=${tg.value}`" class="lg-tag"><span class="lg-tag-k">{{ tg.key }}=</span>{{ tg.value }}</span>
+        <div v-if="logFields(it.row).length > 0" class="lg-expand-tags">
+          <span v-for="(field, index) in logFields(it.row)" :key="index" class="lg-tag"><span class="lg-tag-k">{{ field.key }}=</span>{{ field.value }}</span>
         </div>
+        <div v-if="$slots.actions" @click.stop><slot name="actions" :row="it.row" /></div>
         <pre class="lg-expand-body">{{ prettyContent(it.row) }}</pre>
       </div>
     </template>

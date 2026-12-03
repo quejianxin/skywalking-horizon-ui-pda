@@ -83,7 +83,7 @@ Selecting a trace opens the detail view, which offers three layouts:
 
 - **Default** — the span waterfall: an indented timeline, one row per span. Each row carries a service-colored bar positioned and sized by the span's start offset and duration, a span-kind glyph, a component icon, the endpoint or peer name, and the span's own duration. Errored spans are highlighted. A flag badge marks spans that carry attached events.
 - **Tree** — the same spans drawn as a zoomable node graph.
-- **Statistics** — spans rolled up by name, with count and total / average / maximum duration, sortable per column.
+- **Statistics** — 按操作和服务归纳 Span 的数量、总耗时、平均值、最大值、自身耗时和观测关键路径耗时，可按列排序。总耗时是 Span 耗时之和，不是 Trace 延迟。自身耗时只扣除同一段内同步子调用区间的并集，不重复扣除重叠区间，也不是 CPU 耗时。跨线程、跨进程时钟和无法唯一归因的并行分支会单独提示；证据不足时不把最长 Span 标为关键路径。
 
 Span kinds are grouped into entry (server), exit (client), local, producer, and consumer families, each with its own glyph and color. The waterfall stitches spans across segments using their parent references, so a single trace that spans multiple services renders as one connected timeline.
 
@@ -253,17 +253,11 @@ Keep the `if`: `traceId` sets the value even when the pattern did not match, and
 
 ## A trace's diagnosis
 
-A native trace's detail has a **Diagnosis** button when the deployment runs a diagnosis service — on the inline detail a row opens, and on the trace overlay a shared link opens. Where no service is configured, the button is absent. It opens a box over the trace listing what that service infers from the trace, which OAP's query protocol does not compute itself. Nothing is read until the box opens, and **Escape** closes it and leaves the trace as it was. Zipkin and TraceQL trace views carry no such button: they render other stores' traces, and the diagnosis service reads the native one.
+展开监控层的原生 Trace 后点击 **诊断**。打开时按当前 Trace 的确切 ID、原查询时间窗口和原结果存储阶段回查；`cold` 不与默认阶段合并。页面分别提示未找到匹配 Trace 与读取失败，读取失败可以重试。Zipkin 和 TraceQL 继续使用各自的原生视图，不应用这些规则。
 
-A strip of counts across the top summarises the trace: entry spans, database spans, inferred mounts, lock waits and async segments. Below it:
+诊断面板显示观察到的操作、脱敏 SQL 模板聚合，以及慢 SQL、连接池、锁等待、异步排队或 RPC 的规则发现。按报告引用回看 Span 或标签；端点名不等于业务操作名，短时间内的慢 JDBC 或错误不能单独证明死锁、写入失败、回滚或其他请求受影响。仅能查看脱敏投影也不能证明源端从未保存参数。
 
-- **Rule findings** — each conclusion with its rule id, a severity chip (critical, warning, or informational), the sentence explaining it, and the spans or tags it rests on. A note under the list says whether the model took part in the report or it was produced by the rules alone.
-- **SQL templates** — the trace's database statements folded to one row per template, with its count, total, shortest and longest duration, and the first five statements as samples.
-- **Lock waits** — each wait with its lock type, duration and session id. A wait confirmed from the trace's own spans is marked so; an inferred one is marked **unverified** and says what it rests on.
-- **Async segments** — producer-to-consumer segments with their enqueue, queue-wait and execute time, and whether the pairing was confirmed.
-- **Threads** — per service instance and thread: how many spans it ran, their total time, and the longest.
-
-The box is read-only and prints the service's own words. A service with no record of the trace says so instead of showing empty sections; a failed read shows the reason with a **Retry**. Reading it needs the `diagnosis:read` permission, separate from `traces:read` — without it the button does not appear. The service and its token are configured in [`horizon.yaml`](../setup/horizon-yaml.md#trace-diagnosis).
+查看面板需要 `diagnosis:read` 和全局 `traces:read`。部署启用任务且账号有创建权限时，可由面板提交任务，在 **运维 → 诊断任务** 查看观察、推断及证据缺口，按权限核对事件和 SQL 投影。配置及审批见[诊断配置](../setup/horizon-yaml.md#trace-diagnosis)。
 
 ## Troubleshooting
 

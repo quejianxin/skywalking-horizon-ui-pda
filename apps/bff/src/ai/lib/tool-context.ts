@@ -48,8 +48,11 @@ import type {
   ZipkinTracesSpec,
 } from './graphic-card.js';
 
+import type { ExternalLogContext } from './tools/external-logs/runtime.js';
+
 export interface ToolContext {
   config: ConfigSource;
+  externalLogs?: ExternalLogContext;
   fetch?: FetchLike;
   /** OAP UI-template client — resolve the in-use (remote) layer templates the
    *  metric catalog reads. Absent when the admin surface isn't wired (tests). */

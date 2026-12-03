@@ -39,6 +39,7 @@ import type {
   NativeSpan,
   NativeTraceDetailResponse,
   NativeTraceListResponse,
+  NativeTraceReadContext,
   TraceDetailResponse,
   TraceListResponse,
   TraceQueryOrder,
@@ -51,7 +52,7 @@ import type {
 } from '@skywalking-horizon-ui/api-client';
 import type { AuthDeps } from '../../user/middleware.js';
 import { requireAuth } from '../../user/middleware.js';
-import {  graphqlPost, buildOapOpts, type GraphqlOptions } from '../../client/graphql.js';
+import { buildOapOpts, type GraphqlOptions } from '../../client/graphql.js';
 import {
   overFetchSize,
   readPage,
@@ -65,7 +66,8 @@ import { resolveEffectiveLayer } from '../../logic/layers/effective.js';
 import { serviceScopeOf } from '../../logic/oap/service-scope.js';
 import { parsePreviewTraces } from '../../logic/layers/preview.js';
 import { detectTraceQueryApi } from '../../util/trace-protocol-cache.js';
-import { withColdStage } from '../../util/duration.js';
+import { readNativeTraceSpans, type NativeTraceDuration } from '../../client/native-trace.js';
+import { clientGone } from '../client-gone.js';
 import { fmtSecond, getServerOffsetMinutes, windowFromRange } from '../../util/window.js';
 import {
   buildZipkinOpts,
@@ -101,11 +103,18 @@ function clampPageSize(requested: number | undefined, fallback: number, max: num
 // `assembleDurationPoints()`). Trace queries use SECOND precision so a
 // span that just finished still falls inside the window — MINUTE rounding
 // would chop off the most recent (most interesting) traces during triage.
-function rollingWindow(minutes: number, offsetMinutes: number): { start: string; end: string } {
+interface NativeListWindow {
+  start: string;
+  end: string;
+  startMs: number;
+  endMs: number;
+}
+
+function rollingWindow(minutes: number, offsetMinutes: number): NativeListWindow {
   const m = Math.max(1, Math.min(MAX_WINDOW_MIN, Math.round(minutes)));
   const endMs = Date.now();
   const startMs = endMs - m * 60_000;
-  return { start: fmtSecond(startMs, offsetMinutes), end: fmtSecond(endMs, offsetMinutes) };
+  return { start: fmtSecond(startMs, offsetMinutes), end: fmtSecond(endMs, offsetMinutes), startMs, endMs };
 }
 /**
  * An explicitly-bounded window, clamped to the same week the rolling one is.
@@ -119,10 +128,10 @@ function explicitWindow(
   startMs: number,
   endMs: number,
   offsetMinutes: number,
-): { start: string; end: string } | null {
+): NativeListWindow | null {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
   const from = Math.max(startMs, endMs - MAX_WINDOW_MIN * 60_000);
-  return { start: fmtSecond(from, offsetMinutes), end: fmtSecond(endMs, offsetMinutes) };
+  return { start: fmtSecond(from, offsetMinutes), end: fmtSecond(endMs, offsetMinutes), startMs: from, endMs };
 }
 
 export interface TraceListBody {
@@ -213,47 +222,6 @@ const TRACES_PAGE: PagedQuerySpec = {
   probeSelection: 'spans { spanId }',
 };
 
-/* `duration` is BanyanDB-only and optional. When the caller passes a
- * window (start/end/step), OAP scopes the trace lookup to that window;
- * without one it searches everything the hot and warm stages keep — only
- * the last day on OAP 11.0.0 and earlier. Pair with `Duration.coldStage:
- * true` (spliced by the `withColdStage` helper) for trace IDs whose data
- * has migrated past hot+warm: the cold stage is read only within a window.
- * Older OAP versions ignore the unknown variable; non-BanyanDB backends
- * ignore the Duration entirely. */
-const QUERY_TRACE_DETAIL = /* GraphQL */ `
-  query QueryTrace($traceId: ID!, $duration: Duration) {
-    trace: queryTrace(traceId: $traceId, duration: $duration) {
-      spans {
-        traceId
-        segmentId
-        spanId
-        parentSpanId
-        refs { traceId parentSegmentId parentSpanId type }
-        serviceCode
-        serviceInstanceName
-        startTime
-        endTime
-        endpointName
-        type
-        peer
-        component
-        isError
-        layer
-        tags { key value }
-        logs { time data { key value } }
-        attachedEvents {
-          startTime { seconds nanos }
-          event
-          endTime { seconds nanos }
-          tags { key value }
-          summary { key value }
-        }
-      }
-    }
-  }
-`;
-
 function buildTraceCondition(
   body: TraceListBody,
   resolvedServiceId: string | null,
@@ -305,6 +273,10 @@ export async function fetchNativeList(
   const window = body.traceId
     ? (explicit ?? (typeof body.windowMinutes === 'number' ? rollingWindow(body.windowMinutes, offsetMinutes) : null))
     : (explicit ?? rollingWindow(body.windowMinutes ?? DEFAULT_WINDOW_MIN, offsetMinutes));
+  const readContext: NativeTraceReadContext = {
+    stage: window && coldStage ? 'cold' : 'default',
+    window: window ? { startMs: window.startMs, endMs: window.endMs, step: 'SECOND' } : null,
+  };
   const scope = serviceScopeOf(body);
   // Half an identity must NOT fall through as "no service":
   // `TraceQueryCondition.serviceId` is nullable, so the query would widen to
@@ -342,7 +314,7 @@ export async function fetchNativeList(
           spans: t.spans,
         };
       });
-      return { source: 'native', api, traces, hasNext: page.hasNext, reachable: true };
+      return { source: 'native', api, traces, hasNext: page.hasNext, reachable: true, readContext };
     }
     const page = await readPage<{
       key: string;
@@ -361,7 +333,7 @@ export async function fetchNativeList(
       isError: t.isError,
       traceIds: t.traceIds,
     }));
-    return { source: 'native', api, traces, hasNext: page.hasNext, reachable: true };
+    return { source: 'native', api, traces, hasNext: page.hasNext, reachable: true, readContext };
   } catch (err) {
     return {
       source: 'native',
@@ -381,8 +353,7 @@ export async function fetchNativeList(
  *  failing the whole capture. */
 export async function fetchNativeTraceSpans(opts: GraphqlOptions, traceId: string): Promise<NativeSpan[]> {
   try {
-    const env = await graphqlPost<{ trace: { spans: NativeSpan[] } | null }>(opts, QUERY_TRACE_DETAIL, { traceId });
-    return env.trace?.spans ?? [];
+    return await readNativeTraceSpans(opts, traceId);
   } catch {
     return [];
   }
@@ -438,6 +409,27 @@ export async function fetchZipkinList(
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+async function resolveDetailWindow(
+  q: { startMs?: string; endMs?: string; step?: 'MINUTE' | 'HOUR' | 'DAY' },
+  isCold: boolean,
+  deps: TraceRouteDeps,
+  signal: AbortSignal,
+): Promise<{ duration?: NativeTraceDuration; readContext: NativeTraceReadContext }> {
+  const noWindow = { readContext: { stage: 'default', window: null } } as const;
+  const startMs = Number(q.startMs);
+  const endMs = Number(q.endMs);
+  const { step } = q;
+  if (step !== 'MINUTE' && step !== 'HOUR' && step !== 'DAY') return noWindow;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return noWindow;
+  const offset = await getServerOffsetMinutes(deps.config, deps.fetch, signal);
+  const window = windowFromRange(step, startMs, endMs, offset);
+  if (!window) return noWindow;
+  return {
+    duration: { ...window, ...(isCold ? { coldStage: true } : {}) },
+    readContext: { stage: isCold ? 'cold' : 'default', window: { startMs, endMs, step } },
+  };
 }
 
 export function registerTraceRoutes(app: FastifyInstance, deps: TraceRouteDeps): void {
@@ -517,51 +509,26 @@ export function registerTraceRoutes(app: FastifyInstance, deps: TraceRouteDeps):
       const params = req.params as { traceId: string };
       const q = req.query as {
         source?: 'native' | 'zipkin';
-        /** Approximate window the trace lives in (epoch ms + OAP step).
-         *  When provided, the BFF spells the window in OAP-server TZ
-         *  via `windowFromRange` and forwards it as `queryTrace.duration`
-         *  so BanyanDB searches there (see QUERY_TRACE_DETAIL). Paired
-         *  with the cold-stage header, this lets a trace ID from a log
-         *  row resolve even when the trace data lives in the cold tier. */
         startMs?: string;
         endMs?: string;
         step?: 'MINUTE' | 'HOUR' | 'DAY';
       };
       const source: 'native' | 'zipkin' = q.source === 'zipkin' ? 'zipkin' : 'native';
-      const opts = buildOapOpts(deps.config.current, deps.fetch);
+      const signal = clientGone(reply);
+      const opts = buildOapOpts(deps.config.current, deps.fetch, signal);
 
       if (source === 'native') {
         const api = await detectTraceQueryApi(opts);
         try {
-          // When the caller supplies an approximate window, forward it
-          // as the optional `duration` so BanyanDB searches that window
-          // (see QUERY_TRACE_DETAIL). `withColdStage` adds `coldStage: true`
-          // when the operator has the Cold pill on, letting trace IDs
-          // whose data lives in the cold tier resolve from log rows.
-          const startMs = Number(q.startMs);
-          const endMs = Number(q.endMs);
-          let duration: { start: string; end: string; step: string; coldStage?: true } | undefined;
-          if (
-            (q.step === 'MINUTE' || q.step === 'HOUR' || q.step === 'DAY') &&
-            Number.isFinite(startMs) &&
-            Number.isFinite(endMs)
-          ) {
-            const offset = await getServerOffsetMinutes(deps.config, deps.fetch);
-            const w = windowFromRange(q.step, startMs, endMs, offset);
-            if (w) duration = withColdStage(req, { start: w.start, end: w.end, step: w.step });
-          }
-          const env = await graphqlPost<{ trace: { spans: NativeSpan[] } }>(
-            opts,
-            QUERY_TRACE_DETAIL,
-            { traceId: params.traceId, duration },
-          );
-          const spans = env.trace?.spans ?? [];
+          const { duration, readContext } = await resolveDetailWindow(q, req.coldStage === true, deps, signal);
+          const spans = await readNativeTraceSpans(opts, params.traceId, duration);
           const detail: NativeTraceDetailResponse = {
             source: 'native',
             api,
             traceId: params.traceId,
             spans,
             reachable: true,
+            readContext,
           };
           return reply.send({
             generatedAt: Date.now(),

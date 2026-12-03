@@ -23,7 +23,7 @@
  * 配置，视图类型里没有任何密钥字段。
  */
 
-import type { NativeSpan } from '@skywalking-horizon-ui/api-client';
+import type { EsLogRow, EsLogSearchRequest, EsLogSearchResponse, NativeSpan } from '@skywalking-horizon-ui/api-client';
 
 export type LogSourceAuth = 'none' | 'basic' | 'apiKey';
 
@@ -74,48 +74,9 @@ export interface LogSearchSourceList {
   sources: LogSearchSource[];
 }
 
-/** 检索请求；窗口与分页都有服务端上限。 */
-export interface LogSearchRequest {
-  sourceId: string;
-  /** SLS 子集语法；空串表示只按时间窗匹配。 */
-  query?: string;
-  startMs?: number;
-  endMs?: number;
-  windowMinutes?: number;
-  page?: number;
-  pageSize?: number;
-  sort?: 'asc' | 'desc';
-}
-
-export interface LogSearchRow {
-  /** ES `_id`，只在所属索引内唯一。 */
-  id: string;
-  /** 毫秒时间戳；时间字段缺失或不是数字时为 null。 */
-  timestamp: number | null;
-  /** 由数据源的 messageFields 依次取第一个非空字段。 */
-  message: string;
-  level: string | null;
-  service: string | null;
-  traceId: string | null;
-  /** 原始 `_source`，供字段侧栏与展开行使用。 */
-  fields: Record<string, unknown>;
-}
-
-export interface LogSearchResponse {
-  generatedAt: number;
-  source: { id: string; name: string; index: string };
-  page: number;
-  pageSize: number;
-  hasNext: boolean;
-  /** 命中总数；ES 可能只报告下界（track_total_hits 上限）。 */
-  total: number;
-  /** true = ES 在收集上限处提前结束，结果只是有界样本，不是全量前 N 条。 */
-  truncated: boolean;
-  tookMs: number;
-  reachable: boolean;
-  error?: string;
-  logs: LogSearchRow[];
-}
+export type LogSearchRequest = EsLogSearchRequest;
+export type LogSearchResponse = EsLogSearchResponse;
+export type LogSearchRow = EsLogRow;
 
 export type LogEntityKind = 'mq' | 'db' | 'rpc' | 'http';
 

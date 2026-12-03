@@ -110,16 +110,6 @@ oap:
   # HORIZON_OAP_AUTH='{"username":"skywalking","password":"skywalking"}'.
   auth: ${HORIZON_OAP_AUTH:null}
 
-# 诊断服务（可选）：在 SkyWalking Trace 之上做规则诊断、SQL 模板聚合、
-# 锁等待、异步时段与线程归因。Trace 列表 / 瀑布 / 日志 / 拓扑 / 告警仍由
-# OAP 与原生页面提供，这里只补 OAP 协议没有的跨 Span 推断。`url` 留空表示
-# 未部署，Horizon 隐藏 Trace 详情里的诊断入口；`token` 只在服务端使用，
-# 不返回浏览器，也不写日志。
-diagnosis:
-  url: "${HORIZON_DIAG_URL:}"
-  token: "${HORIZON_DIAG_TOKEN:}"
-  timeoutMs: ${HORIZON_DIAG_TIMEOUT_MS:15000}
-
 # Layers hidden from the sidebar even when OAP reports them. JSON array of
 # {key, reason}; `:null` keeps the built-in default (FAAS, VIRTUAL_GATEWAY, OTLP_VIRTUAL_GATEWAY).
 # HORIZON_LAYERS_EXCLUDED='[]' surfaces every reported layer.
@@ -127,17 +117,17 @@ layers:
   excluded: ${HORIZON_LAYERS_EXCLUDED:null}
 
 # ─────────────────────────────────────────────────────────────────────
-# Authentication. Pick ONE backend: `local` or `ldap`. With `local` and no
-# users (or `ldap` with no group mappings) the BFF boots but no login
-# succeeds until configured — there is no default admin/admin.
-# Generate password hashes with:  pnpm --filter bff cli:hash
+# 认证后端为 local 或 LDAP。只监听回环且未配置账号时，当前系统用户启用
+# ~/.config/horizon/personal-local-admin（内容 enabled、权限 0600）后可使用
+# 个人本机管理员 admin / admin；显式 users: [] 或外部认证禁用该默认账号。
+# 网络部署及 LDAP/SSO 不预置默认口令。密码哈希可用 pnpm --filter bff cli:hash 生成。
 # ─────────────────────────────────────────────────────────────────────
 auth:
   backend: "${HORIZON_AUTH_BACKEND:local}"
   # Local users — JSON array, e.g.
   # HORIZON_AUTH_LOCAL_USERS='[{"username":"admin","passwordHash":"$argon2id$v=19$...","roles":["admin"]}]'
   local:
-    users: ${HORIZON_AUTH_LOCAL_USERS:[]}
+    users: ${HORIZON_AUTH_LOCAL_USERS:null}
   # LDAP block (required when backend=ldap) — JSON object, e.g.
   # HORIZON_AUTH_LDAP='{"url":"ldaps://ldap.corp:636","userBaseDn":"ou=people,dc=corp","groupMappings":[{"group":"*","role":"viewer"}]}'
   ldap: ${HORIZON_AUTH_LDAP:null}

@@ -25,10 +25,11 @@
  * 未配置 `HORIZON_LOG_SOURCES_FILE` 时整块只读：列表为空，写接口返回 409。
  */
 
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { z } from 'zod';
+import type { DiagnosisAuditEvent, DiagnosisAuditFilter } from '@skywalking-horizon-ui/api-client';
 import { logger } from '../logger.js';
 import type { LogSourceRecord, LogSourceView } from './types.js';
 
@@ -107,14 +108,30 @@ const sourceFileSchema = sourceFields
   .strict()
   .superRefine(validateAuth);
 
-const storeFileSchema = z
-  .object({
-    version: z.literal(1).optional(),
-    sources: z.array(sourceFileSchema).max(MAX_LOG_SOURCES),
-  })
-  .strict();
+const MAX_AUDIT_EVENTS = 10_000;
+const auditEventSchema = z.object({
+  atMs: z.number().int().positive().safe(), actor: z.string().min(1).max(256).regex(/^[^\p{C}]+$/u),
+  action: z.enum(['log-source.create', 'log-source.update', 'log-source.remove']),
+  result: z.literal('success'), objectRef: z.string().uuid(),
+}).strict();
+const sourcesSchema = z.array(sourceFileSchema).max(MAX_LOG_SOURCES);
+const snapshotSchema = z.object({
+  version: z.literal(2), sources: sourcesSchema, audit: z.array(auditEventSchema).max(MAX_AUDIT_EVENTS),
+}).strict();
+const storeFileSchema = z.union([
+  snapshotSchema,
+  z.object({ version: z.literal(1).optional(), sources: sourcesSchema }).strict()
+    .transform(({ sources }) => ({ version: 2 as const, sources, audit: [] })),
+]);
+type StoreFile = z.infer<typeof snapshotSchema>;
+type SourceAuditAction = z.infer<typeof auditEventSchema>['action'];
 
-type StoreFile = z.infer<typeof storeFileSchema>;
+function matchesAudit(event: DiagnosisAuditEvent, filter: DiagnosisAuditFilter): boolean {
+  return event.atMs >= (filter.fromMs ?? 0) && event.atMs <= (filter.toMs ?? Infinity)
+    && (filter.actor === undefined || event.actor === filter.actor)
+    && (filter.action === undefined || event.action === filter.action)
+    && (filter.result === undefined || event.result === filter.result);
+}
 
 export function hasSafeTransport(source: Pick<LogSourceRecord, 'url' | 'auth' | 'tlsVerify'>): boolean {
   return source.auth === 'none' || (source.tlsVerify && normalizeLogSourceUrl(source.url)?.startsWith('https://') === true);
@@ -136,8 +153,8 @@ export class LogSourceConfigurationError extends Error {
 }
 
 export class LogSourceNotWritableError extends Error {
-  constructor() {
-    super('日志数据源文件未配置（HORIZON_LOG_SOURCES_FILE），当前为只读');
+  constructor(message = '日志数据源文件未配置（HORIZON_LOG_SOURCES_FILE），当前为只读') {
+    super(message);
     this.name = 'LogSourceNotWritableError';
   }
 }
@@ -167,10 +184,10 @@ export interface LogSourceStoreDeps {
 }
 
 export class LogSourceStore {
-  private records: LogSourceRecord[];
+  private snapshot: StoreFile;
 
   constructor(private readonly deps: LogSourceStoreDeps) {
-    this.records = this.load();
+    this.snapshot = this.load();
   }
 
   get writable(): boolean {
@@ -178,21 +195,32 @@ export class LogSourceStore {
   }
 
   list(): LogSourceView[] {
-    return this.records.map(toView);
+    return this.snapshot.sources.map(toView);
+  }
+
+  listAudit(filter: DiagnosisAuditFilter): DiagnosisAuditEvent[] {
+    return this.snapshot.audit.filter((event) => matchesAudit(event, filter)).reverse()
+      .sort((left, right) => right.atMs - left.atMs).slice(0, filter.limit ?? 100)
+      .map((event) => ({ ...event }));
+  }
+
+  /** 绑定本地配置代际，不在版本或游标中保存凭据。 */
+  revisionOf(id: string): number {
+    return this.snapshot.audit.findLastIndex((event) => event.objectRef === id);
   }
 
   /** 服务端内部使用；返回带凭据的完整记录。 */
   runtime(id: string): LogSourceRecord {
-    const record = this.records.find((r) => r.id === id);
+    const record = this.snapshot.sources.find((r) => r.id === id);
     if (!record) throw new LogSourceNotFoundError(id);
     const url = this.allowedUrl(record.url);
     this.assertSafeTransport(record);
     return { ...record, url };
   }
 
-  create(input: LogSourceInput): LogSourceView {
+  create(input: LogSourceInput, actor: string): LogSourceView {
     this.assertWritable();
-    if (this.records.length >= MAX_LOG_SOURCES) {
+    if (this.snapshot.sources.length >= MAX_LOG_SOURCES) {
       throw new LogSourceConfigurationError(`数据源数量不能超过 ${MAX_LOG_SOURCES}`);
     }
     const record: LogSourceRecord = {
@@ -200,13 +228,13 @@ export class LogSourceStore {
       id: randomUUID(),
       credential: input.auth === 'none' ? '' : (input.credential ?? ''),
     };
-    this.commit([...this.records, record]);
+    this.commit([...this.snapshot.sources, record], actor, 'log-source.create', record.id);
     return toView(record);
   }
 
-  update(id: string, input: LogSourceInput): LogSourceView {
+  update(id: string, input: LogSourceInput, actor: string): LogSourceView {
     this.assertWritable();
-    const previous = this.records.find((r) => r.id === id);
+    const previous = this.snapshot.sources.find((r) => r.id === id);
     if (!previous) throw new LogSourceNotFoundError(id);
     const normalized = this.normalize(input);
     const sameTarget = previous.url === normalized.url && previous.auth === normalized.auth
@@ -214,14 +242,14 @@ export class LogSourceStore {
     const previousCredential = sameTarget ? previous.credential : '';
     const credential = input.auth === 'none' ? '' : (input.credential === undefined ? previousCredential : input.credential ?? '');
     const next: LogSourceRecord = { ...normalized, id, credential };
-    this.commit(this.records.map((r) => (r.id === id ? next : r)));
+    this.commit(this.snapshot.sources.map((r) => (r.id === id ? next : r)), actor, 'log-source.update', id);
     return toView(next);
   }
 
-  remove(id: string): void {
+  remove(id: string, actor: string): void {
     this.assertWritable();
-    if (!this.records.some((r) => r.id === id)) throw new LogSourceNotFoundError(id);
-    this.commit(this.records.filter((r) => r.id !== id));
+    if (!this.snapshot.sources.some((r) => r.id === id)) throw new LogSourceNotFoundError(id);
+    this.commit(this.snapshot.sources.filter((r) => r.id !== id), actor, 'log-source.remove', id);
   }
 
   private assertWritable(): void {
@@ -260,15 +288,19 @@ export class LogSourceStore {
     };
   }
 
-  private commit(next: LogSourceRecord[]): void {
-    const parsed = storeFileSchema.safeParse({ version: 1, sources: next });
-    if (!parsed.success) throw new LogSourceConfigurationError('日志数据源配置不合法');
+  private commit(sources: LogSourceRecord[], actor: string, action: SourceAuditAction, objectRef: string): void {
+    // 不自动丢弃历史：审计写不进去时，配置也不能生效。
+    if (this.snapshot.audit.length >= MAX_AUDIT_EVENTS) throw new LogSourceNotWritableError('日志数据源审计容量已满');
+    const event = { atMs: Date.now(), actor, action, objectRef, result: 'success' };
+    const parsed = snapshotSchema.safeParse({ version: 2, sources, audit: [...this.snapshot.audit, event] });
+    if (!parsed.success) throw new LogSourceConfigurationError('日志数据源配置或审计元数据不合法');
     this.write(parsed.data);
-    this.records = parsed.data.sources;
+    this.snapshot = parsed.data;
   }
 
-  private load(): LogSourceRecord[] {
-    if (!this.writable) return [];
+  private load(): StoreFile {
+    const empty: StoreFile = { version: 2, sources: [], audit: [] };
+    if (!this.writable) return empty;
     let raw: string;
     try {
       const fd = openSync(this.deps.filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -281,7 +313,7 @@ export class LogSourceStore {
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return [];
+      if (code === 'ENOENT') return empty;
       const error = err instanceof LogSourceFileModeError || code === 'ELOOP'
         ? new LogSourceFileModeError()
         : new Error('日志数据源文件读取失败');
@@ -300,7 +332,7 @@ export class LogSourceStore {
       logger.error('日志数据源文件字段不合法，拒绝使用已有数据源');
       throw new Error('日志数据源文件字段不合法');
     }
-    return result.data.sources as LogSourceRecord[];
+    return result.data;
   }
 
   private write(next: StoreFile): void {
@@ -311,6 +343,7 @@ export class LogSourceStore {
     try {
       try {
         writeFileSync(fd, `${JSON.stringify(next, null, 2)}\n`);
+        fsyncSync(fd);
       } finally {
         closeSync(fd);
       }

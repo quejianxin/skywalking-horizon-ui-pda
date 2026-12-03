@@ -26,7 +26,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { WILDCARD_EXEMPT_VERBS } from './wildcardExempt';
+import { EXPLICIT_DIAGNOSIS_VERBS, WILDCARD_EXEMPT_VERBS } from './wildcardExempt';
 
 // Vitest runs with `--root src/`, and under jsdom `import.meta.url` is not a
 // file URL — so this resolves from the process cwd (apps/ui) instead.
@@ -35,9 +35,12 @@ const BFF_VERBS = resolve(process.cwd(), '../bff/src/rbac/verbs.ts');
 describe('the wildcard-exempt set', () => {
   it('matches the BFF, which is the side that enforces', () => {
     const src = readFileSync(BFF_VERBS, 'utf8');
-    const block = /WILDCARD_EXEMPT_VERBS[^=]*=\s*new Set<Verb>\(\[([^\]]*)\]\)/.exec(src);
-    expect(block, 'could not find WILDCARD_EXEMPT_VERBS in the BFF — did it move?').not.toBeNull();
-    const bff = [...(block?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
-    expect([...WILDCARD_EXEMPT_VERBS].sort()).toEqual(bff);
+    const sets = { WILDCARD_EXEMPT_VERBS, EXPLICIT_DIAGNOSIS_VERBS };
+    for (const [name, frontend] of Object.entries(sets)) {
+      const block = new RegExp(`${name}[^=]*=\\s*new Set<Verb>\\(\\[([^\\]]*)\\]\\)`).exec(src);
+      expect(block, `BFF 缺少权限集合 ${name}`).not.toBeNull();
+      const bff = [...(block?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
+      expect([...frontend].sort()).toEqual(bff);
+    }
   });
 });

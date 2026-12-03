@@ -36,8 +36,11 @@ import { getServerOffsetMinutes } from '../../util/window.js';
 import { SECURITY_HEADERS, API_CACHE_CONTROL } from '../../util/security-headers.js';
 import { createMcpServer, surfaceFor } from './server.js';
 import type { AccessDeps } from '../../rbac/request-access.js';
+import { clientGone } from '../../http/client-gone.js';
+import { externalLogContext, type ExternalLogRouteDeps } from '../external-log-context.js';
+import { isExternalLogTool } from '../lib/tools/external-logs/tools.js';
 
-export interface McpRouteDeps extends AuthDeps {
+export interface McpRouteDeps extends AuthDeps, ExternalLogRouteDeps {
   fetch?: FetchLike;
   uiTemplateClient?: () => UITemplateClient;
   version: string;
@@ -166,10 +169,12 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
     // read no data at all. On a cold cache against a slow or unreachable OAP
     // that is a full `oap.timeoutMs` before a client can even list the tools,
     // so a backend problem presented as an MCP client that would not connect.
-    const needsTime = body?.method === 'tools/call';
+    // 外部 ES 使用自己的 epoch-ms 时间窗，不需要探测 OAP。
+    const needsTime = body?.method === 'tools/call' && !isExternalLogTool(body.params?.name ?? '');
     const server = createMcpServer(
       {
         config: deps.config,
+        externalLogs: externalLogContext(deps, req, clientGone(reply)),
         fetch: deps.fetch,
         uiTemplateClient: deps.uiTemplateClient,
         subject: req.session ?? { roles: [] },

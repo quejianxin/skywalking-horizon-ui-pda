@@ -91,11 +91,11 @@ describe('检索请求体', () => {
       track_total_hits: MAX_RESULT_WINDOW,
       terminate_after: MAX_RESULT_WINDOW,
       timeout: '2s',
-      sort: [{ '@timestamp': { order: 'desc', unmapped_type: 'date' } }],
+      sort: [{ '@timestamp': { order: 'desc', unmapped_type: 'date', format: 'epoch_millis' } }],
     });
     const filter = (body.query as { bool: { filter: unknown[] } }).bool.filter;
     expect(filter[0]).toEqual({
-      range: { '@timestamp': { gte: window.startMs, lte: window.endMs, format: 'epoch_millis' } },
+      range: { '@timestamp': { gte: window.startMs, lt: window.endMs, format: 'epoch_millis' } },
     });
     expect(filter[1]).toEqual({
       bool: {
@@ -134,6 +134,7 @@ describe('runLogSearch', () => {
           hits: [
             {
               _id: 'h1',
+              _index: 'app-logs-2026.11.25',
               _source: {
                 '@timestamp': '2026-11-25T11:59:00Z',
                 message: 'Order failed: timeout',
@@ -152,6 +153,7 @@ describe('runLogSearch', () => {
     expect(result).toMatchObject({ reachable: true, total: 500, tookMs: 7, hasNext: true, truncated: false });
     expect(result.logs[0]).toEqual({
       id: 'h1',
+      index: 'app-logs-2026.11.25',
       timestamp: Date.UTC(2026, 10, 25, 11, 59, 0),
       message: 'Order failed: timeout',
       level: 'ERROR',
@@ -168,14 +170,21 @@ describe('runLogSearch', () => {
     });
   });
 
-  it('秒级时间戳换算成毫秒，无法识别的字段为 null', async () => {
+  it('秒级时间戳换算成毫秒，缺失字段与无效时间为 null', async () => {
     const fetch: FetchLike = async () => esResponse({
       took: 1,
       timed_out: false,
-      hits: { total: 1, hits: [{ _id: 'h2', _source: { '@timestamp': 1_796_000_000, msg: '' } }] },
+      hits: {
+        total: 2,
+        hits: [
+          { _id: 'h2', _source: { '@timestamp': 1_796_000_000, msg: '' } },
+          { _id: 'h3', _index: 'app-logs-2026.11.25', _source: { '@timestamp': Number.MAX_SAFE_INTEGER } },
+        ],
+      },
     });
     const result = await runLogSearch(record, request(), { fetch, now: () => NOW });
-    expect(result.logs[0]).toMatchObject({ timestamp: 1_796_000_000_000, message: '', level: null, traceId: null });
+    expect(result.logs[0]).toMatchObject({ index: null, timestamp: 1_796_000_000_000, message: '', level: null, traceId: null });
+    expect(result.logs[1]).toMatchObject({ index: 'app-logs-2026.11.25', timestamp: null });
   });
 
   it('ES 不可达时返回 reachable=false，不抛错', async () => {

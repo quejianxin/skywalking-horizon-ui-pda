@@ -58,7 +58,7 @@ interface FakeEsOptions {
 
 /** 同时应答 ES 与 OAP GraphQL 的假 fetch，按 URL 分流。 */
 function fakeFetch(es: FakeEsOptions = {}): FetchLike {
-  return async (input) => {
+  return async (input, init) => {
     const url = String(input);
     if (url.includes('/graphql')) {
       return json({ data: { trace: { spans: [] } } });
@@ -66,8 +66,11 @@ function fakeFetch(es: FakeEsOptions = {}): FetchLike {
     if (es.status && es.status >= 400) {
       return json({ error: { reason: 'index_not_found_exception' } }, es.status);
     }
-    const hits = (es.hits ?? []).map((hit) => ({
+    if (url.includes('/_pit?')) return json({ id: 'pit-only-on-server' });
+    if (init?.method === 'DELETE') return json({ succeeded: true });
+    const hits = (es.hits ?? []).map((hit, index) => ({
       _id: hit.id,
+      sort: [NOW - 1_000, index],
       _source: { '@timestamp': NOW - 1_000, message: 'boom', ...(hit.traceId ? { traceId: hit.traceId } : {}) },
     }));
     return json({ took: 3, timed_out: false, hits: { total: es.total ?? hits.length, hits } });
@@ -80,11 +83,12 @@ async function buildApp(fetch: FetchLike) {
   const cfg = configSchema.parse({
     rbac: {
       roles: {
-        logReader: ['logs:read'],
+        logReader: ['logs:read', 'external-logs:read'],
+        oapLogReader: ['logs:read'],
         traceReader: ['traces:read'],
-        logAndTraceReader: ['logs:read', 'traces:read'],
-        layerTraceReader: ['logs:read', 'traces:read@GENERAL'],
-        layerLogReader: ['traces:read', 'logs:read@GENERAL'],
+        logAndTraceReader: ['logs:read', 'external-logs:read', 'traces:read'],
+        layerTraceReader: ['logs:read', 'external-logs:read', 'traces:read@GENERAL'],
+        layerLogReader: ['traces:read', 'external-logs:read', 'logs:read@GENERAL'],
         sourceAdmin: ['log-source:read', 'log-source:write'],
       },
     },
@@ -98,14 +102,14 @@ async function buildApp(fetch: FetchLike) {
     name: 'prod-es',
     url: ES_URL,
     index: 'app-logs-*',
-  }));
+  }), 'test-user');
   const app = Fastify();
   apps.push(app);
   await app.register(cookie);
   app.addHook('onRoute', makeRouteAuthHook({ config, sessions }));
   registerLogSearchRoutes(app, { config, sessions, store, fetch });
   await app.ready();
-  return { app, sessions, source };
+  return { app, sessions, source, store, cfg };
 }
 
 function sessionCookie(sessions: SessionStore, role: string) {
@@ -126,7 +130,7 @@ describe('日志检索接口', () => {
       payload: { sourceId: source.id },
     });
     expect(denied.statusCode).toBe(403);
-    expect(denied.json()).toEqual({ error: 'permission_denied', verb: 'logs:read' });
+    expect(denied.json()).toMatchObject({ error: 'permission_denied', verb: 'logs:read' });
   });
 
   it('参数不合法指出字段，未知数据源返回 404', async () => {
@@ -187,6 +191,46 @@ describe('日志检索接口', () => {
     expect(line).not.toContain('level:ERROR');
   });
 
+  it('续页每次复核当前全局权限，并绑定会话、权限和数据源修订', async () => {
+    const fetch = vi.fn(fakeFetch({ hits: [{ id: 'a' }, { id: 'b' }] }));
+    const { app, sessions, source, store, cfg } = await buildApp(fetch);
+    const headers = sessionCookie(sessions, 'logReader');
+    const payload = { sourceId: source.id, pageSize: 1 };
+    const first = await app.inject({ method: 'POST', url: SEARCH_URL, headers, payload });
+    expect(first.statusCode).toBe(200);
+    const cursor: unknown = first.json().nextCursor;
+    expect(cursor).toEqual(expect.any(String));
+    expect(first.body).not.toContain('pit-only-on-server');
+    const next = { method: 'POST' as const, url: SEARCH_URL, headers, payload: { ...payload, cursor } };
+
+    const other = sessionCookie(sessions, 'logReader');
+    expect((await app.inject({ ...next, headers: other })).json()).toMatchObject({ code: 'BAD_LOG_CURSOR' });
+    cfg.rbac.roles.logReader = ['logs:read'];
+    expect((await app.inject(next)).statusCode).toBe(403);
+    cfg.rbac.roles.logReader = ['logs:read', 'external-logs:read', 'traces:read'];
+    expect((await app.inject(next)).json()).toMatchObject({ code: 'BAD_LOG_CURSOR' });
+    cfg.rbac.roles.logReader = ['logs:read', 'external-logs:read'];
+    store.update(source.id, logSourceInputSchema.parse({ name: source.name, url: ES_URL, index: source.index }), 'test-user');
+    expect((await app.inject(next)).json()).toMatchObject({ code: 'BAD_LOG_CURSOR' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('ES PIT 过期返回明确的 410，不查询未固定的索引', async () => {
+    const fetch = vi.fn(fakeFetch({ hits: [{ id: 'a' }, { id: 'b' }] }));
+    const { app, sessions, source } = await buildApp(fetch);
+    const headers = sessionCookie(sessions, 'logReader');
+    const payload = { sourceId: source.id, pageSize: 1 };
+    const first = await app.inject({ method: 'POST', url: SEARCH_URL, headers, payload });
+    fetch.mockResolvedValueOnce(json({ error: { type: 'search_context_missing_exception' } }, 404));
+    const expired = await app.inject({ method: 'POST', url: SEARCH_URL, headers, payload: { ...payload, cursor: first.json().nextCursor } });
+    expect(expired.statusCode).toBe(410);
+    expect(expired.json()).toMatchObject({ code: 'LOG_CURSOR_EXPIRED' });
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining('/app-logs-*/_pit?'), expect.stringContaining('/_search?'),
+      expect.stringContaining('/_search?'), `${ES_URL}/_pit`,
+    ]);
+  });
+
   it('ES 不可达时以 200 返回 reachable=false，不影响页面其余部分', async () => {
     const fetch: FetchLike = async () => {
       throw new Error('connect ECONNREFUSED');
@@ -213,7 +257,15 @@ describe('日志检索接口', () => {
 });
 
 describe('日志检索数据源列表', () => {
-  it('只给 logs:read 的账号也能拿到数据源，但只有 id、名称与索引', async () => {
+  it('仅有 OAP 日志权限时不公开外部数据源', async () => {
+    const { app, sessions } = await buildApp(fakeFetch());
+    const headers = sessionCookie(sessions, 'oapLogReader');
+    const result = await app.inject({ method: 'GET', url: SOURCES_URL, headers });
+    expect(result.statusCode).toBe(403);
+    expect(result.json()).toMatchObject({ error: 'permission_denied', verb: 'external-logs:read' });
+  });
+
+  it('有全局日志与显式外部权限时仅返回数据源 id、名称与索引', async () => {
     const { app, sessions, source } = await buildApp(fakeFetch());
     const reply = await app.inject({ method: 'GET', url: SOURCES_URL, headers: sessionCookie(sessions, 'logReader') });
     expect(reply.statusCode).toBe(200);
@@ -226,7 +278,7 @@ describe('日志检索数据源列表', () => {
     expect(anonymous.statusCode).toBe(401);
     const denied = await app.inject({ method: 'GET', url: SOURCES_URL, headers: sessionCookie(sessions, 'sourceAdmin') });
     expect(denied.statusCode).toBe(403);
-    expect(denied.json()).toEqual({ error: 'permission_denied', verb: 'logs:read' });
+    expect(denied.json()).toMatchObject({ error: 'permission_denied', verb: 'logs:read' });
   });
 });
 

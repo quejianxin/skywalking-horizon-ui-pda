@@ -85,6 +85,21 @@ export function bucketsBetween(s: Date, e: Date, st: InspectStep): number {
   return Math.ceil(ms / per) + 1;
 }
 
+const MAX_LINKED_SPAN_MS = 7 * 86_400_000;
+const MAX_LINKED_DATE = Date.UTC(9999, 11, 31, 23, 59);
+
+/** 日志链接只预填时间，沿用 Inspect 自己的指标范围和粒度限制。 */
+export function linkedTimeRange(from: unknown, to: unknown): { start: Date; end: Date; step: InspectStep } | null {
+  if (typeof from !== 'string' || typeof to !== 'string' || !/^\d{1,15}$/.test(from) || !/^\d{1,15}$/.test(to)) return null;
+  const startMs = Number(from);
+  const endMs = Number(to);
+  if (endMs > MAX_LINKED_DATE || endMs <= startMs || endMs - startMs > MAX_LINKED_SPAN_MS) return null;
+  const start = new Date(startMs);
+  const end = new Date(endMs);
+  const step = bucketsBetween(start, end, 'MINUTE') <= INSPECT_MAX_BUCKETS ? 'MINUTE' : 'HOUR';
+  return { start, end, step };
+}
+
 /** Format `min` as a `+HH:MM` / `-HH:MM` string for display. */
 export function signedMins(min: number): string {
   const sign = min < 0 ? '-' : '+';

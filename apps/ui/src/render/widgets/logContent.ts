@@ -15,13 +15,30 @@
  * limitations under the License.
  */
 
-import type { LogRow } from '@/api/client';
+import type { LogKeyValue, LogRow } from '@/api/client';
+
+/** 索引日志只提供可展示的字段，不带 OAP 实体标识。 */
+export type IndexedLogDisplayRow = Pick<LogRow, 'content' | 'diagnosisRef' | 'serviceName' | 'traceId'> & {
+  key: string;
+  timestamp: number | null;
+  level: string | null;
+  fields: LogKeyValue[];
+  contentType?: never;
+  serviceInstanceName?: never;
+  endpointName?: never;
+};
+
+export type LogDisplayRow = LogRow | IndexedLogDisplayRow;
+
+export function logFields(row: LogDisplayRow): LogKeyValue[] {
+  return 'key' in row ? row.fields : row.tags;
+}
 
 /** How a log row's content is shown, shared by the log stream and its detail
  *  popout so a row reads the same in both. */
 export type LogFormat = 'json' | 'yaml' | 'text';
 
-export function detectFormat(r: LogRow): LogFormat {
+export function detectFormat(r: LogDisplayRow): LogFormat {
   if (r.contentType === 'application/json') return 'json';
   const trimmed = r.content?.trim() ?? '';
   if (!trimmed) return 'text';
@@ -38,13 +55,13 @@ export function detectFormat(r: LogRow): LogFormat {
   return 'text';
 }
 
-function compactJson(r: LogRow): string | null {
+function compactJson(r: LogDisplayRow): string | null {
   try { return JSON.stringify(JSON.parse(r.content)); } catch { return null; }
 }
 
 /** Single-line preview. JSON re-serialises tight; YAML / text collapse
  *  whitespace so the row stays one line. */
-export function previewContent(r: LogRow): string {
+export function previewContent(r: LogDisplayRow): string {
   if (!r.content) return '';
   const fmt = detectFormat(r);
   if (fmt === 'json') {
@@ -56,7 +73,7 @@ export function previewContent(r: LogRow): string {
 }
 
 /** The whole payload: JSON indented, YAML / text verbatim. */
-export function prettyContent(r: LogRow): string {
+export function prettyContent(r: LogDisplayRow): string {
   if (detectFormat(r) === 'json') {
     try { return JSON.stringify(JSON.parse(r.content), null, 2); } catch { /* fall through */ }
   }

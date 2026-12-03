@@ -11,7 +11,6 @@ This page is the top-level map. Each subsection has its own detail page:
 | `security` | Which outbound link domains a dashboard template may point at. | [security](security.md) |
 | `audit` | Optional durable record of who signed in, when and from where. Off by default; Postgres-backed. | [login-audit](login-audit.md) |
 | `oap` | OAP query / admin / Zipkin URLs, timeouts, basic-auth, MQE override. | [oap](oap.md) |
-| `diagnosis` | Optional trace diagnosis service: rule findings, SQL aggregates, lock waits, async segments and thread attribution, shown in a trace detail. An empty URL turns the button off. | [below](#trace-diagnosis) |
 | `auth` | Active backend (local or LDAP), local users, LDAP binding, break-glass, single sign-on, API tokens. | [auth](auth.md) |
 | `rbac` | Role definitions, permission grants, landing route per role. | [rbac](rbac.md) |
 | `session` | Cookie name, TTL, secure flag. | [session](session.md) |
@@ -42,8 +41,6 @@ oap:
   timeoutMs?: number
   auth?: { username, password }
   mqe?: { host?, port? }
-
-diagnosis: { url?: string, token?: string, timeoutMs?: number }   # url = '' turns the trace Diagnosis button off
 
 auth:
   backend: local | ldap
@@ -113,20 +110,20 @@ The `ai` block's fields, env-var forms, and provider recipes are documented on [
 
 ## Trace diagnosis
 
-An optional companion service that reads a trace and answers what OAP's query protocol does not compute: rule findings, SQL template aggregates, lock waits, async segments and thread attribution. Horizon only calls it; the trace itself, its logs, its topology and its alarms stay with SkyWalking.
+原生 Trace 诊断使用当前 OAP 查询服务，无需配置第二个诊断控制台。角色必须明确具备 `diagnosis:read` 和全局 `traces:read`；`*` 不包含诊断治理权限。持久化任务、采集登记和模型审批使用下列部署变量，修改后重启 Horizon。
 
-```yaml
-diagnosis:
-  url: "${HORIZON_DIAG_URL:}"          # empty (the default) hides the trace Diagnosis button
-  token: "${HORIZON_DIAG_TOKEN:}"      # sent server-side as a bearer token, never to the browser
-  timeoutMs: 15000
-```
+| 变量 | 用途 |
+| --- | --- |
+| `HORIZON_DIAGNOSIS_STATE_DIR` | 受保护、可写的持久化目录；同一目录只供一个 Horizon 实例使用。未配置时不启用持久化任务与审批，面板仍能按权限读取原生 Trace。 |
+| `HORIZON_DIAGNOSIS_BUSINESS_MAPPING` | 经审核的 JSON 数组，每项含 `service`、`endpoint`、`operation`；如 `[{"service":"order-service","endpoint":"POST:/orders/audit","operation":"订单审核"}]`。无匹配时不推断业务名称。 |
+| `HORIZON_INGEST_URL`、`HORIZON_INGEST_OPS_TOKEN` | 可选证据接入服务地址与运维令牌，仅 Horizon 服务端使用。未接入时，页面不能核验采集事件。 |
+| `HORIZON_COLLECTION_POLICY_VERSION` | 记录当前采集策略版本，不会向 Agent 自动下发策略。 |
 
-- **`url`** — the diagnosis service's base URL. Empty or absent means the service is not deployed: every trace detail renders without the button, and the page never asks. A URL that is set but unreachable keeps the button — opening it reports the failure inside the panel, with a **Retry**.
-- **`token`** — bearer token for that service. It is used by Horizon's server only; the browser is told that the service is deployed, never its address or the token.
-- **`timeoutMs`** — how long one read may take before it is reported as failed. Default `15000`.
+使用 **运维 → 诊断任务** 查看当前账号有权读取的任务。创建任务需要 `diagnosis-task:read`、`diagnosis-task:write` 和所选数据的全局读取权限。只按权限核对证据；诊断告警确认不会修改 OAP 告警。采集状态与审计分别通过 **管理 → 采集**、**管理 → 诊断审计** 查看。
 
-The panel is a read over an already-loaded trace: nothing is read until it opens, and it needs the `diagnosis:read` permission. Without it the button does not appear. See [A trace's diagnosis](../operate/traces.md#a-traces-diagnosis) for what the panel shows.
+日志 **调查任务** 在同一入口创建，使用 OAP 日志或 **Log sources** 中配置的 Elasticsearch 数据源；每次调查最多执行 4 次只读查询、调用模型 3 次，总时长不超过 30 秒。创建需要 `diagnosis-task:write` 和全局 `logs:read`。
+
+诊断默认只用本地规则。若需要模型辅助，在 **管理 → AI 助手** 保存已获准的 HTTPS OpenAI 兼容目标，再由另一位有权限的用户批准诊断调用；修改模型配置后须重新审批。模型只收到规则候选编号，不接收原始日志、Trace 或 SQL，不调用工具。模型不可用时，报告仍使用本地规则。面板操作见[原生 Trace 诊断](../operate/traces.md#a-traces-diagnosis)。
 
 ## Environment variable interpolation
 
